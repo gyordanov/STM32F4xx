@@ -251,15 +251,15 @@
 #define PROBE_PIN               AUXINPUT4_PIN
 #endif
 
-#if SAFETY_DOOR_ENABLE
-#define SAFETY_DOOR_PORT        AUXINPUT3_PORT
-#define SAFETY_DOOR_PIN         AUXINPUT3_PIN
-#endif
-
-/* #if PROBE2_ENABLE */
-/* #define PROBE2_PORT             AUXINPUT3_PORT */
-/* #define PROBE2_PIN              AUXINPUT3_PIN */
+/* #if SAFETY_DOOR_ENABLE */
+/* #define SAFETY_DOOR_PORT        AUXINPUT3_PORT */
+/* #define SAFETY_DOOR_PIN         AUXINPUT3_PIN */
 /* #endif */
+
+#if PROBE2_ENABLE
+#define PROBE2_PORT             AUXINPUT3_PORT
+#define PROBE2_PIN              AUXINPUT3_PIN
+#endif
 
 #if MOTOR_WARNING_ENABLE
 #define MOTOR_WARNING_PORT      AUXINPUT2_PORT
