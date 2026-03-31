@@ -75,7 +75,7 @@
 #define MODBUS_RTU_STREAM       1
 #endif
 
-#if MPG_ENABLE
+#if MPG_ENABLE && !defined(MPG_STREAM)
 #define MPG_STREAM              0
 #endif
 
@@ -260,13 +260,13 @@
 #define PROBE_PIN               AUXINPUT4_PIN
 #endif
 
-//#if SAFETY_DOOR_ENABLE
-//#define SAFETY_DOOR_PORT        AUXINPUT3_PORT
-//#define SAFETY_DOOR_PIN         AUXINPUT3_PIN
-//#endif
+/* #if SAFETY_DOOR_ENABLE */
+/* #define SAFETY_DOOR_PORT        AUXINPUT3_PORT */
+/* #define SAFETY_DOOR_PIN         AUXINPUT3_PIN */
+/* #endif */
 #if PROBE2_ENABLE
-#define PROBE2_PORT AUXINPUT3_PORT
-#define PROBE2_PIN AUXINPUT3_PIN
+#define PROBE2_PORT             AUXINPUT3_PORT
+#define PROBE2_PIN              AUXINPUT3_PIN
 #endif
 
 #if MOTOR_WARNING_ENABLE
