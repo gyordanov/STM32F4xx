@@ -79,65 +79,65 @@ void NMI_Handler(void)
   /* USER CODE END NonMaskableInt_IRQn 1 */
 }
 
-/**
-  * @brief This function handles Hard fault interrupt.
-  */
-void HardFault_Handler(void)
-{
-  /* USER CODE BEGIN HardFault_IRQn 0 */
+/*
+ * Crash diagnostics — saves fault info to backup SRAM and reboots.
+ *
+ * After reboot, $I shows [CRASH:type PC:xxxxxxxx LR:xxxxxxxx UPTIME:Ns]
+ * so we know what happened and where.
+ *
+ * STM32F4 backup SRAM (4KB at 0x40024000) is battery-backed and
+ * survives reset.  We use the first 32 bytes as a crash log.
+ */
+#define CRASH_LOG_BASE  ((volatile uint32_t *)0x40024000)
+#define CRASH_MAGIC     0xDEAD0FAU
+// Layout: [0]=magic [1]=fault_type [2]=PC [3]=LR [4]=uptime_ms
+//         [5]=CFSR [6]=HFSR [7]=BFAR
 
-  /* USER CODE END HardFault_IRQn 0 */
-  while (1)
-  {
-    /* USER CODE BEGIN W1_HardFault_IRQn 0 */
-    /* USER CODE END W1_HardFault_IRQn 0 */
-  }
+__attribute__((used))
+static void save_crash_and_reset (uint32_t fault_type, uint32_t *stack)
+{
+    // Enable backup SRAM clock + power
+    __HAL_RCC_PWR_CLK_ENABLE();
+    HAL_PWR_EnableBkUpAccess();
+    __HAL_RCC_BKPSRAM_CLK_ENABLE();
+
+    volatile uint32_t *log = CRASH_LOG_BASE;
+    log[0] = CRASH_MAGIC;
+    log[1] = fault_type;
+    log[2] = stack[6];  // PC (return address from stacked frame)
+    log[3] = stack[5];  // LR (link register)
+    log[4] = uwTick;    // uptime in ms
+    log[5] = SCB->CFSR; // Configurable Fault Status Register
+    log[6] = SCB->HFSR; // Hard Fault Status Register
+    log[7] = SCB->BFAR; // Bus Fault Address Register
+
+    __DSB();
+
+    NVIC_SystemReset();
 }
 
-/**
-  * @brief This function handles Memory management fault.
-  */
-void MemManage_Handler(void)
-{
-  /* USER CODE BEGIN MemoryManagement_IRQn 0 */
+// The stacked frame on Cortex-M4 exception entry is:
+// SP+0: R0, SP+4: R1, SP+8: R2, SP+12: R3,
+// SP+16: R12, SP+20: LR, SP+24: PC, SP+28: xPSR
+// We need to figure out which stack pointer was active (MSP or PSP).
 
-  /* USER CODE END MemoryManagement_IRQn 0 */
-  while (1)
-  {
-    /* USER CODE BEGIN W1_MemoryManagement_IRQn 0 */
-    /* USER CODE END W1_MemoryManagement_IRQn 0 */
-  }
+#define FAULT_HANDLER(name, type_id)                            \
+void name(void) {                                               \
+    uint32_t *sp;                                               \
+    __asm volatile (                                            \
+        "TST   LR, #4     \n"                                  \
+        "ITE   EQ         \n"                                  \
+        "MRSEQ %0, MSP    \n"                                  \
+        "MRSNE %0, PSP    \n"                                  \
+        : "=r" (sp)                                             \
+    );                                                          \
+    save_crash_and_reset(type_id, sp);                          \
 }
 
-/**
-  * @brief This function handles Pre-fetch fault, memory access fault.
-  */
-void BusFault_Handler(void)
-{
-  /* USER CODE BEGIN BusFault_IRQn 0 */
-
-  /* USER CODE END BusFault_IRQn 0 */
-  while (1)
-  {
-    /* USER CODE BEGIN W1_BusFault_IRQn 0 */
-    /* USER CODE END W1_BusFault_IRQn 0 */
-  }
-}
-
-/**
-  * @brief This function handles Undefined instruction or illegal state.
-  */
-void UsageFault_Handler(void)
-{
-  /* USER CODE BEGIN UsageFault_IRQn 0 */
-
-  /* USER CODE END UsageFault_IRQn 0 */
-  while (1)
-  {
-    /* USER CODE BEGIN W1_UsageFault_IRQn 0 */
-    /* USER CODE END W1_UsageFault_IRQn 0 */
-  }
-}
+FAULT_HANDLER(HardFault_Handler,  1)
+FAULT_HANDLER(MemManage_Handler,  2)
+FAULT_HANDLER(BusFault_Handler,   3)
+FAULT_HANDLER(UsageFault_Handler, 4)
 
 /**
   * @brief This function handles System service call via SWI instruction.
