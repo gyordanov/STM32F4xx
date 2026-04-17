@@ -35,7 +35,10 @@ static spi_slave_t dev = {
 };
 
 static void (*irq_callback)(void);
-static volatile bool spin_lock = false;
+
+// SPI bus mutex shared with SD card (spi.c)
+extern void spi_bus_lock (void);
+extern void spi_bus_unlock (void);
 
 inline static void delay (uint32_t delay)
 {
@@ -57,16 +60,14 @@ static void wizchip_deselect (void)
     spi_deselect(&dev);
 }
 
-static void wizchip_critical_section_lock(void)
+static void wizchip_critical_section_lock (void)
 {
-    while(spin_lock);
-
-    spin_lock = true;
+    spi_bus_lock();
 }
 
-static void wizchip_critical_section_unlock(void)
+static void wizchip_critical_section_unlock (void)
 {
-    spin_lock = false;
+    spi_bus_unlock();
 }
 
 static bool wizchip_gpio_interrupt_callback (uint_fast8_t id, bool level)
