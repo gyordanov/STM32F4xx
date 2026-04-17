@@ -1,0 +1,13 @@
+websocketd.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+--- Changes ---
+
+unknown
+  @@ -760,7 +760,7 @@
+  -                    } else if(session == streambuffers.session && session->stream_state.connected) { // Unmask and push into RX buffer on the go
+  +                    } else if(session == streambuffers.session && session->stream_state.connected && hal.stream.type != StreamType_MPG) { // Unmask and push into RX buffer on the go
+   
+                           uint_fast16_t i = session->header.rx_index;
+   
+  +1 -1
