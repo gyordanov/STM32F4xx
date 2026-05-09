@@ -128,6 +128,10 @@ static void report_options (bool newopt)
             hal.stream.write(u32hex(log[3]));
             hal.stream.write(" CFSR:0x");
             hal.stream.write(u32hex(log[5]));
+            hal.stream.write(" HFSR:0x");
+            hal.stream.write(u32hex(log[6]));
+            hal.stream.write(" BFAR:0x");
+            hal.stream.write(u32hex(log[7]));
             hal.stream.write(" after ");
             hal.stream.write(uitoa(crash_sec));
             hal.stream.write("s]" ASCII_EOL);
