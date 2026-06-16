@@ -1,0 +1,16 @@
+diff --git a/system.c b/system.c
+index a9d3580..87a594c 100644
+--- a/system.c
++++ b/system.c
+@@ -112,7 +143,10 @@ ISR_CODE void ISR_FUNC(control_interrupt_handler)(control_signals_t signals)
+                 hal.limits.interrupt_callback(overtravel);
+                 // TODO: add message?
+             } else if(signals.probe_triggered) {
+-                if(sys.probing_state == Probing_Off && (state_get() & (STATE_CYCLE|STATE_JOG))) {
++                // Suppress probe protection during a tool change: the toolsetter touch-off pull-off
++                // edges the probe input (shared/XOR'd with the toolsetter on some boards) while the
++                // motion runs in STATE_CYCLE with probing off, which would otherwise false-trip Alarm 13.
++                if(sys.probing_state == Probing_Off && (state_get() & (STATE_CYCLE|STATE_JOG)) && !gc_state.tool_change) {
+                     system_set_exec_state_flag(EXEC_STOP);
+                     sys.alarm_pending = Alarm_ProbeProtect;
+                 } else
