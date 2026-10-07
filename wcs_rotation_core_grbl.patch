@@ -1,8 +1,8 @@
 diff --git a/gcode.c b/gcode.c
-index bda6249..7621dbe 100644
+index a1b12f0..49a2f36 100644
 --- a/gcode.c
 +++ b/gcode.c
-@@ -314,6 +314,102 @@ inline static float gc_get_block_offset (parser_block_t *gc_block, uint_fast8_t
+@@ -293,6 +293,102 @@ inline static float gc_get_block_offset (parser_block_t *gc_block, uint_fast8_t
      return gc_block->modal.g5x_offset.data.coord.values[idx] + gc_state.g92_offset.coord.values[idx] + gc_state.modal.tool_length_offset[idx];
  }
  
@@ -105,7 +105,7 @@ index bda6249..7621dbe 100644
  FLASHMEM void gc_set_tool_offset (tool_offset_mode_t mode, uint_fast8_t idx, int32_t offset)
  {
      bool tlo_changed = false;
-@@ -1216,16 +1312,6 @@ status_code_t gc_execute_block (char *block)
+@@ -1244,16 +1340,6 @@ status_code_t gc_execute_block (char *block)
  
  #endif // NGC_EXPRESSIONS_ENABLE
  
@@ -122,7 +122,7 @@ index bda6249..7621dbe 100644
      char *message = NULL;
      status_code_t status = Status_OK;
      struct {
-@@ -2943,18 +3029,46 @@ status_code_t gc_execute_block (char *block)
+@@ -3095,18 +3181,46 @@ status_code_t gc_execute_block (char *block)
    #endif
  #endif
                      // Pre-calculate the coordinate data changes.
@@ -181,7 +181,7 @@ index bda6249..7621dbe 100644
                      break;
  #ifdef __GNUC__
  #pragma GCC diagnostic pop
-@@ -3018,16 +3132,46 @@ status_code_t gc_execute_block (char *block)
+@@ -3183,16 +3297,46 @@ status_code_t gc_execute_block (char *block)
              if (!axis_words.mask)
                  RETURN(Status_GcodeNoAxisWords); // [No axis words]
  
@@ -238,13 +238,14 @@ index bda6249..7621dbe 100644
              break;
              
  #if ENABLE_ACCELERATION_PROFILES
-@@ -3051,64 +3195,64 @@ status_code_t gc_execute_block (char *block)
+@@ -3216,65 +3360,64 @@ status_code_t gc_execute_block (char *block)
              if((axis_words.mask || gc_block.modal.motion == MotionMode_CwArc || gc_block.modal.motion == MotionMode_CcwArc) && axis_command != AxisCommand_ToolLengthOffset) { // TLO block any axis command.
  
  #ifdef ROTATION_ENABLE
--                axes_signals_t r_axes, r_around;
--                uint_fast8_t idx_0, idx_1;
--                if(!gc_parser_flags.jog_motion && (r_axes.mask = (gc_block.modal.g5x_offset.data.rotation == 0.0f ? 0 : (axis_words.mask & (r_around.mask = rotate_axes[gc_block.modal.plane_select].mask))))) {
+-                axes_signals_t r_axes = {0}, r_around;
+-                uint_fast8_t idx_0 = 0, idx_1 = 0;
+-
+-                if(!(gc_parser_flags.jog_motion || gc_block.non_modal_command == NonModal_AbsoluteOverride) && (r_axes.mask = (gc_block.modal.g5x_offset.data.rotation == 0.0f ? 0 : (axis_words.mask & (r_around.mask = rotate_axes[gc_block.modal.plane_select].mask))))) {
 -
 -                    if(r_axes.mask != r_around.mask) {
 -                        point_3d_t pos;
@@ -258,7 +259,7 @@ index bda6249..7621dbe 100644
 -                        axis_words.mask |= r_around.mask;
 -                    } else {
 -                        idx_0 = ffs(r_around.mask) - 1;
--                        bit_false(r_around.mask, bit(idx));
+-                        bit_false(r_around.mask, bit(idx_0));
 -                        idx_1 = ffs(r_around.mask) - 1;
 -                    }
 +                if(gc_xy_rotation_active(&gc_block.modal.g5x_offset.data) &&
@@ -348,7 +349,7 @@ index bda6249..7621dbe 100644
              }
  
              // Check remaining non-modal commands for errors.
-@@ -3172,6 +3316,30 @@ status_code_t gc_execute_block (char *block)
+@@ -3345,6 +3488,30 @@ status_code_t gc_execute_block (char *block)
  
          gc_parser_flags.motion_mode_changed = gc_block.modal.motion != gc_state.modal.motion;
  
@@ -379,7 +380,7 @@ index bda6249..7621dbe 100644
          if (gc_block.modal.motion == MotionMode_Seek) {
              // [G0 Errors]: Axis letter not configured or without real value (done.)
              // Axis words are optional. If missing, set axis command flag to ignore execution.
-@@ -4255,30 +4423,7 @@ status_code_t gc_execute_block (char *block)
+@@ -4513,30 +4680,7 @@ status_code_t gc_execute_block (char *block)
                  // Update system coordinate system if currently active.
                  if(gc_state.modal.g5x_offset.id == coord_system.id) {
  
@@ -411,10 +412,10 @@ index bda6249..7621dbe 100644
                  }
              }
 diff --git a/gcode.h b/gcode.h
-index 961e03a..941518b 100644
+index 5cb6053..18ac54c 100644
 --- a/gcode.h
 +++ b/gcode.h
-@@ -752,6 +752,9 @@ float *gc_get_scaling (void);
+@@ -859,6 +859,9 @@ float *gc_get_scaling (void);
  // Get current axis offset.
  float gc_get_offset (uint_fast8_t idx, bool real_time);
  
@@ -425,12 +426,12 @@ index 961e03a..941518b 100644
  
  char *gc_coord_system_to_str (coord_system_id_t id);
 diff --git a/report.c b/report.c
-index 6a9cbb4..e1ee56e 100644
+index 0e736fc..f3fac47 100644
 --- a/report.c
 +++ b/report.c
-@@ -1277,8 +1277,8 @@ void report_realtime_status (stream_write_ptr stream_write, status_report_tracki
+@@ -1329,8 +1329,8 @@ void report_realtime_status (stream_write_ptr stream_write, status_report_tracki
          // Apply work coordinate offsets and tool length offset to current position.
-         for(idx = 0; idx < N_AXIS; idx++) {
+         for(idx = 0; idx < system_n_axis(); idx++) {
              wco[idx] = gc_get_offset(idx, true);
 -            print_position[idx] -= wco[idx];
          }

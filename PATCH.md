@@ -2,6 +2,28 @@
 
 Local stability and machine-behavior patches for this FlexiHAL configuration. They are tied to the checked-out upstream revisions; after updating any upstream checkout, run `git apply --check` before applying.
 
+## Base revisions
+
+Patches were regenerated on branch `upstream-2026-10` against these submodule pins
+(the pins recorded by grblHAL/STM32F4xx `origin/master` 7dfaf60). Applying the patches in the
+order below to clean checkouts of these pins reproduces the working-tree files byte-for-byte.
+
+| Submodule | Pin | Patches (apply order) |
+|---|---|---|
+| root (`Src/`) | driver tree at `origin/master` 7dfaf60 | `spi_timeout`, `usb_serial_txstate_deadlock`, `spi_contention_and_net_watchdog` (`Src/w5x00_ll_driver.c` part) |
+| `grbl/` | `c3a887e` | `planner_jerk_rapids`, `probe_protect_toolchange_suppress_grbl`, `toolchange_cycle_start_ack_grbl`, `wcs_rotation_core_grbl`, `wcs_rotation_storage_normalization` |
+| `networking/` | `a9d419e` | `websocket_pbuf_leak`, `websocket_mpg_infinite_loop`, `spi_contention_and_net_watchdog` (`networking/` part) |
+| `sdcard/` | `d0fe753` | `sdcard_job_survives_sender_disconnect` |
+
+Port notes for this base (2026-10):
+
+- `toolchange_cycle_start_ack_grbl`: re-anchored after upstream's new `system_claim_axis()`/`system_axis_mask()` in `system.c`; no logic change.
+- `wcs_rotation_core_grbl`: upstream PR #977/#984 (G53 ignores rotation, 2nd-axis double offset, `bit(idx)` typo) touched the same block; our full XY transform replaces it as before. G53 is still un-rotated; `$J` jogs are still rotated (upstream excludes jogs — not adopted).
+- `websocket_mpg_infinite_loop`: `StreamType_MPG` was removed upstream; the guard now uses `hal.stream.state.is_mpg`.
+- `sdcard_job_survives_sender_disconnect`: ported to the refactored stream API (`stream_changed(void)`, `hal.stream.type`, `stream_set_file()`); the WebUI-flag removal is unchanged.
+- `spi_contention_and_net_watchdog`: the `enet.c` heartbeat watchdog was reworked into a W5500 `VERSIONR` liveness probe (see `spi_contention_and_net_watchdog.md`).
+- `Src/my_plugin.c` (committed, not a patch): `on_stream_changed` is now `void (*)(void)`; M1 is injected on a non-file -> file stream transition (`stream_is_file()`).
+
 ## Build
 
 ```bash

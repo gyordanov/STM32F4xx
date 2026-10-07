@@ -1,5 +1,10 @@
 # Fix: Infinite loop in WebSocket frame parser during MPG mode
 
+> **Ported for grblHAL 2026-10:** `StreamType_MPG` no longer exists; MPG
+> redirection is now flagged by `hal.stream.state.is_mpg`. The guard below is
+> `!hal.stream.state.is_mpg` in the current patch (same behaviour), matching
+> upstream's own port of the `websocketd_RxPutC()` guard.
+
 ## Patch file
 
 `websocket_mpg_infinite_loop.patch` — apply inside the `networking/` submodule.

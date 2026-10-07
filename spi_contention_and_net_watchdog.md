@@ -121,15 +121,29 @@ If the W5500 is in a bad state and doesn't signal SENDOK or TIMEOUT,
 `send_lwip()` returns `-1` instead of blocking forever. The TCP stack
 handles this as a dropped packet and retransmits.
 
-### 4. W5500 software watchdog (`enet.c`)
+### 4. W5500 software watchdog (`enet.c`) — chip liveness probe
 
-A heartbeat counter (`enet_heartbeat`) is incremented every time
-`enet_process()` successfully completes. The existing `link_check()` task
-(runs every 200ms) monitors this counter:
+**Reworked for grblHAL 2026-10 (branch `upstream-2026-10`).** The original
+watchdog counted `enet_process()` completions (`enet_heartbeat`). Upstream
+`enet_poll()` now calls `enet_process()` unconditionally every 1 ms from the
+systick task, so the heartbeat could never stall and the watchdog could never
+fire. It has been replaced by a real chip liveness probe:
 
-- If link is up but `enet_heartbeat` hasn't changed for `ENET_STALL_THRESHOLD`
-  consecutive checks (~3 seconds), the W5500 is considered stuck
-- `enet_restart()` is called, which:
+- The existing `link_check()` task (every `LINK_CHECK_INTERVAL`, 200 ms
+  default) reads the W5500 common register `VERSIONR` (fixed value `0x04`)
+  with `getVERSIONR()`, i.e. through the same `WIZCHIP_READ` path the driver
+  uses for every register access: critical-section enter -> CS select ->
+  `spi_bus_lock()` (SysTick masked) -> byte transfer -> unlock. `link_check`
+  runs as a foreground task, so it cannot interleave with an SD transaction
+  holding the bus.
+- An SPI byte timeout makes `spi_get_byte()` return `0xFF`, so SPI timeouts
+  count as bad reads too (no driver-specific symbol is needed in `enet.c`).
+- The probe runs regardless of link state (a wedged chip can also read back
+  as "link down", which the old link-up-only check would never catch).
+- After `ENET_STALL_THRESHOLD` (15) consecutive bad reads — 15 x 200 ms = ~3 s
+  — the counter is cleared and `enet_restart()` is scheduled; `link_check`
+  returns without re-arming itself (enet_restart re-schedules it).
+- `enet_restart()` is unchanged apart from dropping the heartbeat resets:
   1. Hardware-resets the W5500 via its RST pin (`wizchip_reset()`)
   2. Reinitializes registers and MACRAW socket
   3. Re-registers the IRQ handler
@@ -146,14 +160,15 @@ The job and stepper are **not affected** — only the W5500 chip is reset.
 | `Src/w5x00_ll_driver.c` | main | Replace spinlock with SysTick-masking SPI bus mutex |
 | `Src/diskio.c` | main | Acquire SPI mutex around SD card transactions |
 | `networking/wiznet/port/w5x00_lwip.c` | submodule | Add 200ms timeout to send_lwip() |
-| `networking/wiznet/enet.c` | submodule | Add heartbeat counter + W5500 watchdog reset |
+| `networking/wiznet/enet.c` | submodule | W5500 VERSIONR liveness probe in link_check + watchdog reset |
 
 ## Tunable parameters
 
 | Define | Default | Description |
 |--------|---------|-------------|
 | `WIZCHIP_SEND_TIMEOUT_MS` | 200 | Timeout for W5500 send completion (ms) |
-| `ENET_STALL_THRESHOLD` | 15 | Link checks with no heartbeat before reset (~3s) |
+| `ENET_STALL_THRESHOLD` | 15 | Consecutive bad VERSIONR reads (one per 200 ms link check) before reset (~3 s) |
+| `W5500_VERSIONR_VALUE` | 0x04 | Expected W5500 VERSIONR value |
 
 ## Testing
 

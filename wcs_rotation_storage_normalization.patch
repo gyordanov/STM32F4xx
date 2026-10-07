@@ -1,8 +1,8 @@
 diff --git a/settings.c b/settings.c
-index abaa6f2..64b6310 100644
+index e28b300..cd4f0c0 100644
 --- a/settings.c
 +++ b/settings.c
-@@ -2629,6 +2629,31 @@ FLASHMEM bool settings_read_startup_line (uint8_t idx, char *line)
+@@ -2863,6 +2863,31 @@ FLASHMEM bool settings_read_startup_line (uint8_t idx, char *line)
  }
  
  // Write selected coordinate data to persistent storage.
@@ -34,7 +34,7 @@ index abaa6f2..64b6310 100644
  FLASHMEM void settings_write_coord_data (coord_system_id_t id, coord_system_data_t *data)
  {
      assert(id <= N_CoordinateSystems);
-@@ -2637,6 +2662,10 @@ FLASHMEM void settings_write_coord_data (coord_system_id_t id, coord_system_data
+@@ -2871,6 +2896,10 @@ FLASHMEM void settings_write_coord_data (coord_system_id_t id, coord_system_data
      protocol_buffer_synchronize();
  #endif
  
@@ -45,7 +45,7 @@ index abaa6f2..64b6310 100644
      if(grbl.on_wco_saved)
          grbl.on_wco_saved(id, data);
  
-@@ -2656,6 +2685,10 @@ FLASHMEM bool settings_read_coord_data (coord_system_id_t id, coord_system_data_
+@@ -2890,6 +2919,10 @@ FLASHMEM bool settings_read_coord_data (coord_system_id_t id, coord_system_data_
          return false;
      }
  

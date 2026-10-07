@@ -1,8 +1,8 @@
 diff --git a/stream.c b/stream.c
-index 63a8952..c7f15b1 100644
+index d74758f..e7427e6 100644
 --- a/stream.c
 +++ b/stream.c
-@@ -156,7 +156,9 @@ FLASHMEM const io_stream_status_t *stream_get_uart_status (uint8_t instance)
+@@ -170,7 +170,9 @@ FLASHMEM const io_stream_status_t *stream_get_uart_status (uint8_t instance)
  
  ISR_CODE static bool ISR_FUNC(await_toolchange_ack)(uint8_t c)
  {
@@ -13,7 +13,7 @@ index 63a8952..c7f15b1 100644
          memcpy(&rxbackup, stream.rxbuffer, sizeof(stream_rx_buffer_t));
          stream.rxbuffer->backup = true;
          stream.rxbuffer->tail = stream.rxbuffer->head;
-@@ -165,6 +167,11 @@ ISR_CODE static bool ISR_FUNC(await_toolchange_ack)(uint8_t c)
+@@ -179,6 +181,11 @@ ISR_CODE static bool ISR_FUNC(await_toolchange_ack)(uint8_t c)
          stream.enqueue_realtime_command = NULL;
          if(grbl.on_toolchange_ack)
              grbl.on_toolchange_ack();
@@ -26,11 +26,11 @@ index 63a8952..c7f15b1 100644
          return stream.enqueue_realtime_command(c);
  
 diff --git a/system.c b/system.c
-index a9d3580..2d02f1d 100644
+index d1f7432..de4dfcd 100644
 --- a/system.c
 +++ b/system.c
-@@ -43,6 +43,34 @@ inline static float hypot_f (float x, float y)
-     return sqrtf(x * x + y * y);
+@@ -66,6 +66,34 @@ FLASHMEM uint8_t system_axis_mask (void)
+     return axis_mask;
  }
  
 +ISR_CODE static bool ISR_FUNC(ack_toolchange_cycle_start)(control_signals_t *signals)
@@ -64,7 +64,7 @@ index a9d3580..2d02f1d 100644
  void system_init_switches (void)
  {
      control_signals_t signals = hal.control.get_state();
-@@ -90,6 +118,9 @@ ISR_CODE void ISR_FUNC(control_interrupt_handler)(control_signals_t signals)
+@@ -113,6 +141,9 @@ ISR_CODE void ISR_FUNC(control_interrupt_handler)(control_signals_t signals)
              if(state_get() != STATE_ESTOP)
                  mc_reset();
          } else {
@@ -73,4 +73,4 @@ index a9d3580..2d02f1d 100644
 +
  #ifndef NO_SAFETY_DOOR_SUPPORT
              if(signals.safety_door_ajar && hal.signals_cap.safety_door_ajar && !gc_state.tool_change) {
-             	sys.flags.is_parking = false;
+                 sys.flags.is_parking = false;

@@ -36,30 +36,35 @@ index b328fee..7dd62e9 100644
  
  static bool wizchip_gpio_interrupt_callback (uint_fast8_t id, bool level)
 diff --git a/networking/wiznet/enet.c b/networking/wiznet/enet.c
-index f87e011..fd68ab7 100644
+index a572892..451dba5 100644
 --- a/networking/wiznet/enet.c
 +++ b/networking/wiznet/enet.c
-@@ -78,6 +78,19 @@ static char netservices[NETWORK_SERVICES_LEN] = "";
+@@ -77,6 +77,24 @@ static char netservices[NETWORK_SERVICES_LEN] = "";
  static network_flags_t network_status = {};
  static volatile bool irq_lock = false;
  
-+// W5500 network watchdog — counts successful enet_process completions.
-+// link_check() monitors this; if it stops incrementing while the link
-+// is supposed to be up, the W5500 is reset.
-+static volatile uint32_t enet_heartbeat = 0;
-+static uint32_t enet_heartbeat_last = 0;
++// W5500 network watchdog — chip liveness probe.
++// link_check() reads the W5500 common register VERSIONR (fixed 0x04) on
++// every call, through the normal locked SPI path (WIZCHIP_READ ->
++// critical section/CS select -> spi_bus_lock). An SPI byte timeout makes
++// spi_get_byte() return 0xFF, so a timeout also counts as a bad read.
++// After ENET_STALL_THRESHOLD consecutive bad reads the W5500 is reset.
++#ifndef W5500_VERSIONR_VALUE
++#define W5500_VERSIONR_VALUE 0x04
++#endif
++
 +static uint8_t enet_stall_count = 0;
 +
-+// How many consecutive link_check intervals (200ms each) with no
-+// heartbeat increment before we reset the W5500.
++// Consecutive bad VERSIONR reads, one per link_check interval
++// (LINK_CHECK_INTERVAL, 200 ms default), before the W5500 is reset.
 +#ifndef ENET_STALL_THRESHOLD
-+#define ENET_STALL_THRESHOLD 15  // ~3 seconds
++#define ENET_STALL_THRESHOLD 15  // 15 x 200 ms = ~3 seconds
 +#endif
 +
  #if MQTT_ENABLE
  
- static bool mqtt_connected = false;
-@@ -335,6 +348,8 @@ static void link_status_callback (struct netif *netif)
+ static void status_event_publish (network_flags_t changed);
+@@ -291,10 +309,23 @@ static void link_status_callback (struct netif *netif)
      }
  }
  
@@ -68,52 +73,27 @@ index f87e011..fd68ab7 100644
  static void link_check (void *data)
  {
      int8_t link_ok = false;
-@@ -350,10 +365,27 @@ static void link_check (void *data)
-             netif_set_up(netif_default);
-             netif_set_link_up(netif_default);
-         }
--    } else if(netif_is_link_up(netif_default)) {
--        // TODO: stop running services when link is down. Do in protocol event handlers?
--       // netif_set_down(netif_default);
--        netif_set_link_down(netif_default);
-+
-+        // W5500 network watchdog: if link is up but enet_process hasn't
-+        // completed in a while, the chip is probably stuck — reset it.
-+        if(enet_heartbeat == enet_heartbeat_last) {
-+            if(++enet_stall_count >= ENET_STALL_THRESHOLD) {
-+                enet_stall_count = 0;
-+                task_add_immediate(enet_restart, NULL);
-+                return;  // enet_restart re-schedules link_check
-+            }
-+        } else {
+ 
++    // W5500 network watchdog: probe the chip itself, independent of link
++    // state (a wedged chip may also read back as "link down").
++    if(getVERSIONR() != W5500_VERSIONR_VALUE) {
++        if(++enet_stall_count >= ENET_STALL_THRESHOLD) {
 +            enet_stall_count = 0;
-+            enet_heartbeat_last = enet_heartbeat;
++            task_add_immediate(enet_restart, NULL);
++            return;  // enet_restart re-schedules link_check
 +        }
-+    } else {
++    } else
 +        enet_stall_count = 0;
 +
-+        if(netif_is_link_up(netif_default)) {
-+            // TODO: stop running services when link is down. Do in protocol event handlers?
-+           // netif_set_down(netif_default);
-+            netif_set_link_down(netif_default);
-+        }
-     }
+     ctlwizchip(CW_GET_PHYLINK, &link_ok);
  
-     task_add_delayed(link_check, NULL, LINK_CHECK_INTERVAL);
-@@ -445,6 +477,7 @@ static void enet_process (void *data)
-         }
-     }
- 
-+    enet_heartbeat++;
-     irq_lock = false;
- }
- 
-@@ -454,6 +487,49 @@ static ISR_CODE void ISR_FUNC(irq_handler)(void)
+     wiz_PhyConf cf;
+@@ -412,6 +443,47 @@ static ISR_CODE void ISR_FUNC(irq_handler)(void)
          task_add_delayed(enet_process, NULL, 0);
  }
  
 +// Reset the W5500 and reinitialize networking without rebooting the MCU.
-+// Called by the network watchdog when enet_process stops completing.
++// Called by the network watchdog when the W5500 stops answering VERSIONR reads.
 +static void enet_restart (void *data)
 +{
 +    irq_lock = true;  // block enet_process during reset
@@ -144,9 +124,7 @@ index f87e011..fd68ab7 100644
 +    // Re-register W5500 interrupt
 +    wizchip_gpio_interrupt_initialize(SOCKET_MACRAW, irq_handler);
 +
-+    // Reset watchdog counters
-+    enet_heartbeat = 0;
-+    enet_heartbeat_last = 0;
++    // Reset watchdog counter
 +    enet_stall_count = 0;
 +
 +    irq_lock = false;

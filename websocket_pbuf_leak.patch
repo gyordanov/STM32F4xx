@@ -1,8 +1,8 @@
 diff --git a/websocketd.c b/websocketd.c
-index 1e0355e..871331e 100644
+index 11642bd..7da56e6 100644
 --- a/websocketd.c
 +++ b/websocketd.c
-@@ -920,6 +920,13 @@ static err_t websocket_recv (void *arg, struct tcp_pcb *pcb, struct pbuf *p, err
+@@ -919,6 +919,13 @@ FLASHMEM static err_t websocket_recv (void *arg, struct tcp_pcb *pcb, struct pbu
              session->packet.len = q->len - (payload - (uint8_t *)q->payload);
              session->packet.payload = payload;
          }

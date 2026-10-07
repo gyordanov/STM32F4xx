@@ -1,13 +1,13 @@
 diff --git a/websocketd.c b/websocketd.c
-index 1e0355e..871331e 100644
+index 7da56e6..4de08a9 100644
 --- a/websocketd.c
 +++ b/websocketd.c
-@@ -761,7 +761,7 @@ static uint32_t websocket_msg_parse (ws_sessiondata_t *session, uint8_t *payload
+@@ -760,7 +760,7 @@ FLASHMEM static uint32_t websocket_msg_parse (ws_sessiondata_t *session, uint8_t
                                  session->payload = NULL;
                              }
                          }
 -                    } else if(session == streambuffers.session && session->stream_state.connected) { // Unmask and push into RX buffer on the go
-+                    } else if(session == streambuffers.session && session->stream_state.connected && hal.stream.type != StreamType_MPG) { // Unmask and push into RX buffer on the go
++                    } else if(session == streambuffers.session && session->stream_state.connected && !hal.stream.state.is_mpg) { // Unmask and push into RX buffer on the go
  
                          uint_fast16_t i = session->header.rx_index;
  

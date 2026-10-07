@@ -1,9 +1,9 @@
 diff --git a/fs_stream.c b/fs_stream.c
-index 2c13f9b..8f0c96e 100644
+index 46abfe7..5d0e138 100644
 --- a/fs_stream.c
 +++ b/fs_stream.c
-@@ -93,7 +93,7 @@ static struct {
-     vfs_st_mode_t mode;
+@@ -94,7 +94,7 @@ static struct {
+     uint8_t mounted;
  } fs = {};
  
 -static bool frewind = false, webui = false;
@@ -11,7 +11,7 @@ index 2c13f9b..8f0c96e 100644
  static io_stream_t active_stream;
  static driver_reset_ptr driver_reset = NULL;
  static on_realtime_report_ptr on_realtime_report;
-@@ -333,7 +333,7 @@ FLASHMEM static void stream_end_job (bool flush)
+@@ -332,7 +332,7 @@ FLASHMEM static void stream_end_job (bool flush)
      if(flush)                                                           // Flush input buffer?
          hal.stream.reset_read_buffer();                                 // Yes, do it.
  
@@ -19,24 +19,23 @@ index 2c13f9b..8f0c96e 100644
 +    frewind = false;
  
      if(grbl.on_stream_changed)
-         grbl.on_stream_changed(hal.stream.type);
-@@ -532,24 +532,22 @@ FLASHMEM static void stream_changed (stream_type_t type)
+         grbl.on_stream_changed();
+@@ -531,23 +531,21 @@ FLASHMEM static void stream_changed (void)
  {
-     if(type != StreamType_File && file.handle != NULL) {
+     if(!stream_is_file() && file.handle != NULL) {
  
 -        // Reconnect from WebUI?
--        if(webui && (type != StreamType_WebSocket || hal.stream.state.webui_connected)) {
+-        if(webui && (hal.stream.type != StreamType_WebSocket || hal.stream.state.webui_connected)) {
 -            active_stream.set_enqueue_rt_handler(enqueue_realtime_command); // Restore previous real time handler,
 -            memcpy(&active_stream, &hal.stream, sizeof(io_stream_t));       // save current stream pointers
--            hal.stream.read = read_redirected;                              // then redirect to read from file instead
--            stream_set_type(StreamType_File, file.handle);                  // ...
+-            stream_set_file(file.handle, read_redirected);                  // then redirect to read from file instead
 -
 -            if(hal.stream.suspend_read)                                     // If active stream support tool change suspend
 -                hal.stream.suspend_read = stream_suspend;                   // then we do as well
 -            else                                                            //
 -                hal.stream.suspend_read = NULL;                             // else not
 -
--            if(type == StreamType_WebSocket)                                                        // If WebUI came back online
+-            if(hal.stream.type == StreamType_WebSocket)                                             // If WebUI came back online
 -                enqueue_realtime_command = hal.stream.set_enqueue_rt_handler(drop_input_stream);    // restore normal operation
 -            else                                                                                    // else
 -                enqueue_realtime_command = hal.stream.set_enqueue_rt_handler(check_input_stream);   // check for stream takeover
@@ -46,15 +45,14 @@ index 2c13f9b..8f0c96e 100644
 +        // current stream for realtime commands while file input remains active.
 +        active_stream.set_enqueue_rt_handler(enqueue_realtime_command); // Restore previous real time handler,
 +        memcpy(&active_stream, &hal.stream, sizeof(io_stream_t));       // save current stream pointers
-+        hal.stream.read = read_redirected;                              // then redirect to read from file instead
-+        stream_set_type(StreamType_File, file.handle);                  // ...
++        stream_set_file(file.handle, read_redirected);                  // then redirect to read from file instead
 +
 +        if(hal.stream.suspend_read)                                     // If active stream support tool change suspend
 +            hal.stream.suspend_read = stream_suspend;                   // then we do as well
 +        else                                                            //
 +            hal.stream.suspend_read = NULL;                             // else not
 +
-+        if(type == StreamType_WebSocket)                                                        // If WebSocket is active
++        if(hal.stream.type == StreamType_WebSocket)                                             // If WebSocket is active
 +            enqueue_realtime_command = hal.stream.set_enqueue_rt_handler(drop_input_stream);    // restore normal operation
 +        else                                                                                    // else
 +            enqueue_realtime_command = hal.stream.set_enqueue_rt_handler(check_input_stream);   // check for stream takeover
