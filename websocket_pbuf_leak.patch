@@ -1,24 +1,18 @@
-websocketd.c | 9 ++++++++-
- 1 file changed, 8 insertions(+), 1 deletion(-)
-
---- Changes ---
-
-unknown
-  @@ -760,7 +760,7 @@
-  -                    } else if(session == streambuffers.session && session->stream_state.connected) { // Unmask and push into RX buffer on the go
-  +                    } else if(session == streambuffers.session && session->stream_state.connected && hal.stream.type != StreamType_MPG) { // Unmask and push into RX buffer on the go
-   
-                           uint_fast16_t i = session->header.rx_index;
-   
-  @@ -919,6 +919,13 @@
-  +    } else {
-  +        // Previous packet still pending — chain new data onto it so
-  +        // websocket_stream_handler() processes it in order.  Without
-  +        // this the pbuf is leaked: never freed, tcp_recved never
-  +        // called, and the pbuf pool slowly exhausts until no incoming
-  +        // packets (including TCP ACKs) can be received at all.
-  +        pbuf_cat(session->packet.p, p);
-       }
-   
-       return ERR_OK;
-  +8 -1
+diff --git a/websocketd.c b/websocketd.c
+index 1e0355e..871331e 100644
+--- a/websocketd.c
++++ b/websocketd.c
+@@ -920,6 +920,13 @@ static err_t websocket_recv (void *arg, struct tcp_pcb *pcb, struct pbuf *p, err
+             session->packet.len = q->len - (payload - (uint8_t *)q->payload);
+             session->packet.payload = payload;
+         }
++    } else {
++        // Previous packet still pending — chain new data onto it so
++        // websocket_stream_handler() processes it in order.  Without
++        // this the pbuf is leaked: never freed, tcp_recved never
++        // called, and the pbuf pool slowly exhausts until no incoming
++        // packets (including TCP ACKs) can be received at all.
++        pbuf_cat(session->packet.p, p);
+     }
+ 
+     return ERR_OK;

@@ -1,260 +1,222 @@
-Src/diskio.c          | 15 ++++++++++++---
- Src/w5x00_ll_driver.c | 30 +++++++++++++++++++++++-------
- 2 files changed, 35 insertions(+), 10 deletions(-)
-
---- Changes ---
-
-unknown
-  @@ -28,6 +28,10 @@
-  +// SPI bus mutex shared with W5500 driver (w5x00_ll_driver.c)
-  +extern void spi_bus_lock (void);
-  +extern void spi_bus_unlock (void);
-  +
-   #ifndef SDCARD_USE_DMA
-   #define SDCARD_USE_DMA 1
-   #endif
-  @@ -59,20 +63,22 @@
-  -/* asserts the CS pin to the card */
-  +/* asserts the CS pin to the card — also acquires SPI bus lock */
-   static inline
-   void SELECT (void)
-   {
-  +    spi_bus_lock();
-       spi_set_speed(prescaler);
-   
-       DIGITAL_OUT(SD_CS_PORT, SD_CS_PIN, 0);
-   }
-   
-  -/* de-asserts the CS pin to the card */
-  +/* de-asserts the CS pin to the card — also releases SPI bus lock */
-   static inline
-   void DESELECT (void)
-   {
-       DIGITAL_OUT(SD_CS_PORT, SD_CS_PIN, 1);
-  +    spi_bus_unlock();
-   }
-   
-   /*--------------------------------------------------------------------------
-  @@ -143,14 +149,17 @@
-  +    spi_bus_lock();
-       spi_set_speed((prescaler = SPI_BAUDRATEPRESCALER_256));
-   
-       /* Ensure CS is held high. */
-  -    DESELECT();
-  +    DIGITAL_OUT(SD_CS_PORT, SD_CS_PIN, 1);
-   
-       while(i--)
-           xmit_spi(0xFF);
-   
-  +    spi_bus_unlock();
-  +
-       i = 0xFF;
-   }
-   
-  +12 -3
-
-unknown
-  @@ -32,7 +32,25 @@
-  -static volatile bool spin_lock = false;
-  +
-  +// SPI bus lock: prevents SysTick-driven network activity (enet_poll →
-  +// lwIP → send_lwip → W5500 SPI) from colliding with SD card SPI
-  +// operations running in the main loop.  Only SysTick is masked — DMA,
-  +// stepper timer, UART, and USB interrupts remain enabled.
-  +volatile bool spi_bus_locked = false;
-  +
-  +void spi_bus_lock (void)
-  +{
-  +    SysTick->CTRL &= ~SysTick_CTRL_TICKINT_Msk;
-  +    __DSB();
-  +    spi_bus_locked = true;
-  +}
-  +
-  +void spi_bus_unlock (void)
-  +{
-  +    spi_bus_locked = false;
-  +    SysTick->CTRL |= SysTick_CTRL_TICKINT_Msk;
-  +}
-   
-   inline static void delay (uint32_t delay)
-   {
-  @@ -56,16 +74,14 @@
-  -static void wizchip_critical_section_lock(void)
-  +static void wizchip_critical_section_lock (void)
-   {
-  -    while(spin_lock);
-  -
-  -    spin_lock = true;
-  +    spi_bus_lock();
-   }
-   
-  -static void wizchip_critical_section_unlock(void)
-  +static void wizchip_critical_section_unlock (void)
-   {
-  -    spin_lock = false;
-  +    spi_bus_unlock();
-   }
-   
-   static bool wizchip_gpio_interrupt_callback (uint_fast8_t id, bool level)
-  +23 -7
-wiznet/enet.c            | 84 +++++++++++++++++++++++++++++++++++++++++++++---
- wiznet/port/w5x00_lwip.c | 23 ++++++++++---
- 2 files changed, 98 insertions(+), 9 deletions(-)
-
---- Changes ---
-
-unknown
-  @@ -78,6 +78,19 @@
-  +// W5500 network watchdog — counts successful enet_process completions.
-  +// link_check() monitors this; if it stops incrementing while the link
-  +// is supposed to be up, the W5500 is reset.
-  +static volatile uint32_t enet_heartbeat = 0;
-  +static uint32_t enet_heartbeat_last = 0;
-  +static uint8_t enet_stall_count = 0;
-  +
-  +// How many consecutive link_check intervals (200ms each) with no
-  +// heartbeat increment before we reset the W5500.
-  +#ifndef ENET_STALL_THRESHOLD
-  +#define ENET_STALL_THRESHOLD 15  // ~3 seconds
-  +#endif
-  +
-   #if MQTT_ENABLE
-   
-   static bool mqtt_connected = false;
-  @@ -335,6 +348,8 @@
-  +static void enet_restart (void *data);
-  +
-   static void link_check (void *data)
-   {
-       int8_t link_ok = false;
-  @@ -350,10 +365,27 @@
-  -    } else if(netif_is_link_up(netif_default)) {
-  -        // TODO: stop running services when link is down. Do in protocol event handlers?
-  -       // netif_set_down(netif_default);
-  -        netif_set_link_down(netif_default);
-  +
-  +        // W5500 network watchdog: if link is up but enet_process hasn't
-  +        // completed in a while, the chip is probably stuck — reset it.
-  +        if(enet_heartbeat == enet_heartbeat_last) {
-  +            if(++enet_stall_count >= ENET_STALL_THRESHOLD) {
-  +                enet_stall_count = 0;
-  +                task_add_immediate(enet_restart, NULL);
-  +                return;  // enet_restart re-schedules link_check
-  +            }
-  +        } else {
-  +            enet_stall_count = 0;
-  +            enet_heartbeat_last = enet_heartbeat;
-  +        }
-  +    } else {
-  +        enet_stall_count = 0;
-  +
-  +        if(netif_is_link_up(netif_default)) {
-  +            // TODO: stop running services when link is down. Do in protocol event handlers?
-  +           // netif_set_down(netif_default);
-  +            netif_set_link_down(netif_default);
-  +        }
-       }
-   
-       task_add_delayed(link_check, NULL, LINK_CHECK_INTERVAL);
-  @@ -445,6 +477,7 @@
-  +    enet_heartbeat++;
-       irq_lock = false;
-   }
-   
-  @@ -454,6 +487,49 @@
-  +// Reset the W5500 and reinitialize networking without rebooting the MCU.
-  +// Called by the network watchdog when enet_process stops completing.
-  +static void enet_restart (void *data)
-  +{
-  +    irq_lock = true;  // block enet_process during reset
-  +
-  +    // Report to any connected stream
-  +    hal.stream.write("[MSG:W5500 network watchdog — resetting Ethernet]" ASCII_EOL);
-  +
-  +    // Tear down lwIP link state
-  +    if(netif_is_link_up(netif_default)) {
-  +        netif_set_link_down(netif_default);
-  +        network_status.link_up = Off;
-  +    }
-  +
-  +    // Hardware-reset the W5500 chip
-  +    wizchip_reset();
-  +
-  +    // Re-init W5500 registers
-  +    uint8_t memsize[2][8] = {{8, 0, 0, 0, 0, 0, 0, 0}, {8, 0, 0, 0, 0, 0, 0, 0}};
-  +    ctlwizchip(CW_INIT_WIZCHIP, (void *)memsize);
-  +
-  +    // Restore MAC and open MACRAW socket
-  +    setSHAR(networking_ismemnull(network.mac, 6) ? mac : network.mac);
-  +    ctlwizchip(CW_RESET_PHY, 0);
-  +
-  +    close(SOCKET_MACRAW);
-  +    socket(SOCKET_MACRAW, Sn_MR_MACRAW, 0, 0x00);
-  +
-  +    // Re-register W5500 interrupt
-  +    wizchip_gpio_interrupt_initialize(SOCKET_MACRAW, irq_handler);
-  +
-  +    // Reset watchdog counters
-  +    enet_heartbeat = 0;
-  +    enet_heartbeat_last = 0;
-  +    enet_stall_count = 0;
-  +
-  +    irq_lock = false;
-  +
-  +    // Restart link monitoring — link_check will bring the interface back up
-  +    task_add_delayed(link_check, NULL, LINK_CHECK_INTERVAL);
-  +}
-  +
-   bool enet_start (void)
-   {
-       static struct netif ethif;
-  +80 -4
-
-unknown
-  @@ -23,6 +23,13 @@
-  +#include "grbl/hal.h"
-  +
-  +// Timeout for W5500 send completion (ms)
-  +#ifndef WIZCHIP_SEND_TIMEOUT_MS
-  +#define WIZCHIP_SEND_TIMEOUT_MS 200
-  +#endif
-  +
-   /**
-    * ----------------------------------------------------------------------------------------------------
-    * Macros
-  @@ -48,6 +55,7 @@
-  +    uint32_t deadline;
-   
-       /*tmp =*/ getSn_SR(sn);
-   
-  @@ -57,8 +65,13 @@
-  -    while (getSn_CR(sn))
-  -        ;
-  +
-  +    deadline = hal.get_elapsed_ticks() + WIZCHIP_SEND_TIMEOUT_MS;
-  +
-  +    while (getSn_CR(sn)) {
-  +        if((int32_t)(hal.get_elapsed_ticks() - deadline) > 0)
-  +            return -1;
-  +    }
-   
-       while (1)
-       {
-  @@ -66,16 +79,16 @@
-  -            // printf("Packet sent ok\n");
-               break;
-           }
-           else if (IRtemp & Sn_IR_TIMEOUT)
-           {
-               setSn_IR(sn, Sn_IR_TIMEOUT);
-  -            // printf("Socket is closed\n");
-  -            //  There was a timeout
-               return -1;
-           }
-  +
-  +        if((int32_t)(hal.get_elapsed_ticks() - deadline) > 0)
-  +            return -1;  // W5500 not responding — avoid blocking main loop
-       }
-   
-       return (int32_t)len;
-  +18 -5
+diff --git a/Src/w5x00_ll_driver.c b/Src/w5x00_ll_driver.c
+index b328fee..7dd62e9 100644
+--- a/Src/w5x00_ll_driver.c
++++ b/Src/w5x00_ll_driver.c
+@@ -35,7 +35,10 @@ static spi_slave_t dev = {
+ };
+ 
+ static void (*irq_callback)(void);
+-static volatile bool spin_lock = false;
++
++// SPI bus mutex shared with SD card (spi.c)
++extern void spi_bus_lock (void);
++extern void spi_bus_unlock (void);
+ 
+ inline static void delay (uint32_t delay)
+ {
+@@ -57,16 +60,14 @@ static void wizchip_deselect (void)
+     spi_deselect(&dev);
+ }
+ 
+-static void wizchip_critical_section_lock(void)
++static void wizchip_critical_section_lock (void)
+ {
+-    while(spin_lock);
+-
+-    spin_lock = true;
++    spi_bus_lock();
+ }
+ 
+-static void wizchip_critical_section_unlock(void)
++static void wizchip_critical_section_unlock (void)
+ {
+-    spin_lock = false;
++    spi_bus_unlock();
+ }
+ 
+ static bool wizchip_gpio_interrupt_callback (uint_fast8_t id, bool level)
+diff --git a/networking/wiznet/enet.c b/networking/wiznet/enet.c
+index f87e011..fd68ab7 100644
+--- a/networking/wiznet/enet.c
++++ b/networking/wiznet/enet.c
+@@ -78,6 +78,19 @@ static char netservices[NETWORK_SERVICES_LEN] = "";
+ static network_flags_t network_status = {};
+ static volatile bool irq_lock = false;
+ 
++// W5500 network watchdog — counts successful enet_process completions.
++// link_check() monitors this; if it stops incrementing while the link
++// is supposed to be up, the W5500 is reset.
++static volatile uint32_t enet_heartbeat = 0;
++static uint32_t enet_heartbeat_last = 0;
++static uint8_t enet_stall_count = 0;
++
++// How many consecutive link_check intervals (200ms each) with no
++// heartbeat increment before we reset the W5500.
++#ifndef ENET_STALL_THRESHOLD
++#define ENET_STALL_THRESHOLD 15  // ~3 seconds
++#endif
++
+ #if MQTT_ENABLE
+ 
+ static bool mqtt_connected = false;
+@@ -335,6 +348,8 @@ static void link_status_callback (struct netif *netif)
+     }
+ }
+ 
++static void enet_restart (void *data);
++
+ static void link_check (void *data)
+ {
+     int8_t link_ok = false;
+@@ -350,10 +365,27 @@ static void link_check (void *data)
+             netif_set_up(netif_default);
+             netif_set_link_up(netif_default);
+         }
+-    } else if(netif_is_link_up(netif_default)) {
+-        // TODO: stop running services when link is down. Do in protocol event handlers?
+-       // netif_set_down(netif_default);
+-        netif_set_link_down(netif_default);
++
++        // W5500 network watchdog: if link is up but enet_process hasn't
++        // completed in a while, the chip is probably stuck — reset it.
++        if(enet_heartbeat == enet_heartbeat_last) {
++            if(++enet_stall_count >= ENET_STALL_THRESHOLD) {
++                enet_stall_count = 0;
++                task_add_immediate(enet_restart, NULL);
++                return;  // enet_restart re-schedules link_check
++            }
++        } else {
++            enet_stall_count = 0;
++            enet_heartbeat_last = enet_heartbeat;
++        }
++    } else {
++        enet_stall_count = 0;
++
++        if(netif_is_link_up(netif_default)) {
++            // TODO: stop running services when link is down. Do in protocol event handlers?
++           // netif_set_down(netif_default);
++            netif_set_link_down(netif_default);
++        }
+     }
+ 
+     task_add_delayed(link_check, NULL, LINK_CHECK_INTERVAL);
+@@ -445,6 +477,7 @@ static void enet_process (void *data)
+         }
+     }
+ 
++    enet_heartbeat++;
+     irq_lock = false;
+ }
+ 
+@@ -454,6 +487,49 @@ static ISR_CODE void ISR_FUNC(irq_handler)(void)
+         task_add_delayed(enet_process, NULL, 0);
+ }
+ 
++// Reset the W5500 and reinitialize networking without rebooting the MCU.
++// Called by the network watchdog when enet_process stops completing.
++static void enet_restart (void *data)
++{
++    irq_lock = true;  // block enet_process during reset
++
++    // Report to any connected stream
++    hal.stream.write("[MSG:W5500 network watchdog — resetting Ethernet]" ASCII_EOL);
++
++    // Tear down lwIP link state
++    if(netif_is_link_up(netif_default)) {
++        netif_set_link_down(netif_default);
++        network_status.link_up = Off;
++    }
++
++    // Hardware-reset the W5500 chip
++    wizchip_reset();
++
++    // Re-init W5500 registers
++    uint8_t memsize[2][8] = {{8, 0, 0, 0, 0, 0, 0, 0}, {8, 0, 0, 0, 0, 0, 0, 0}};
++    ctlwizchip(CW_INIT_WIZCHIP, (void *)memsize);
++
++    // Restore MAC and open MACRAW socket
++    setSHAR(networking_ismemnull(network.mac, 6) ? mac : network.mac);
++    ctlwizchip(CW_RESET_PHY, 0);
++
++    close(SOCKET_MACRAW);
++    socket(SOCKET_MACRAW, Sn_MR_MACRAW, 0, 0x00);
++
++    // Re-register W5500 interrupt
++    wizchip_gpio_interrupt_initialize(SOCKET_MACRAW, irq_handler);
++
++    // Reset watchdog counters
++    enet_heartbeat = 0;
++    enet_heartbeat_last = 0;
++    enet_stall_count = 0;
++
++    irq_lock = false;
++
++    // Restart link monitoring — link_check will bring the interface back up
++    task_add_delayed(link_check, NULL, LINK_CHECK_INTERVAL);
++}
++
+ bool enet_start (void)
+ {
+     static struct netif ethif;
+diff --git a/networking/wiznet/port/w5x00_lwip.c b/networking/wiznet/port/w5x00_lwip.c
+index 9f3f9f8..c29d0b8 100644
+--- a/networking/wiznet/port/w5x00_lwip.c
++++ b/networking/wiznet/port/w5x00_lwip.c
+@@ -23,6 +23,13 @@
+ 
+ #include "netif/etharp.h"
+ 
++#include "grbl/hal.h"
++
++// Timeout for W5500 send completion (ms)
++#ifndef WIZCHIP_SEND_TIMEOUT_MS
++#define WIZCHIP_SEND_TIMEOUT_MS 200
++#endif
++
+ /**
+  * ----------------------------------------------------------------------------------------------------
+  * Macros
+@@ -48,6 +55,7 @@ int32_t send_lwip(uint8_t sn, uint8_t *buf, uint16_t len)
+ {
+ //    uint8_t tmp = 0;
+     uint16_t freesize = 0;
++    uint32_t deadline;
+ 
+     /*tmp =*/ getSn_SR(sn);
+ 
+@@ -57,8 +65,13 @@ int32_t send_lwip(uint8_t sn, uint8_t *buf, uint16_t len)
+ 
+     wiz_send_data(sn, buf, len);
+     setSn_CR(sn, Sn_CR_SEND);
+-    while (getSn_CR(sn))
+-        ;
++
++    deadline = hal.get_elapsed_ticks() + WIZCHIP_SEND_TIMEOUT_MS;
++
++    while (getSn_CR(sn)) {
++        if((int32_t)(hal.get_elapsed_ticks() - deadline) > 0)
++            return -1;
++    }
+ 
+     while (1)
+     {
+@@ -66,16 +79,16 @@ int32_t send_lwip(uint8_t sn, uint8_t *buf, uint16_t len)
+         if (IRtemp & Sn_IR_SENDOK)
+         {
+             setSn_IR(sn, Sn_IR_SENDOK);
+-            // printf("Packet sent ok\n");
+             break;
+         }
+         else if (IRtemp & Sn_IR_TIMEOUT)
+         {
+             setSn_IR(sn, Sn_IR_TIMEOUT);
+-            // printf("Socket is closed\n");
+-            //  There was a timeout
+             return -1;
+         }
++
++        if((int32_t)(hal.get_elapsed_ticks() - deadline) > 0)
++            return -1;  // W5500 not responding — avoid blocking main loop
+     }
+ 
+     return (int32_t)len;

@@ -1,3 +1,35 @@
+diff --git a/settings.c b/settings.c
+index abaa6f2..071e2ee 100644
+--- a/settings.c
++++ b/settings.c
+@@ -1122,7 +1122,7 @@ static status_code_t set_probe_flags (setting_id_t id, uint_fast16_t int_value)
+ //    settings.probe.? = bit_istrue(int_value, bit(2));
+     settings.probe.toolsetter_auto_select = bit_istrue(int_value, bit(3)) && hal.driver_cap.toolsetter && hal.probe.select;
+     settings.probe.probe2_auto_select = bit_istrue(int_value, bit(4)) && hal.driver_cap.probe2 && hal.probe.select;
+-    settings.probe.enable_protection = bit_istrue(int_value, bit(5));
++    settings.probe.enable_protection = bit_istrue(int_value, bit(5)) && hal.probe.get_caps && hal.probe.get_caps(Probe_Default).watchable;
+ 
+     hal.probe.configure(false, false);
+ 
+@@ -3575,14 +3575,10 @@ FLASHMEM void settings_init (void)
+ #endif
+ 
+     mask = 0b00011 | (hal.probe.select ? ((hal.driver_cap.toolsetter << 3) | (hal.driver_cap.probe2 << 4)) : 0);
+-#if 0
+-    if(hal.probe.get_caps) {
+-        if(hal.probe.get_caps(Probe_Default).watchable)
+-            mask |= (1 << 5);
+-    }
+-#else
++    if(hal.probe.get_caps && hal.probe.get_caps(Probe_Default).watchable)
++        mask |= (1 << 5);
++    else
+-    settings.probe.enable_protection = Off;
++        settings.probe.enable_protection = Off;
+-#endif
+     setting_remove_elements(Setting_ProbingFlags, mask, true);
+ 
+     if(!settings.flags.settings_downgrade && settings.version.build != (GRBL_BUILD - 20000000UL)) {
 diff --git a/system.c b/system.c
 index a9d3580..87a594c 100644
 --- a/system.c

@@ -1,65 +1,77 @@
-Src/usb_serial.c | 23 +++++++++++++++++------
- 1 file changed, 17 insertions(+), 6 deletions(-)
-
---- Changes ---
-
-unknown
-  @@ -39,9 +39,11 @@
-  +extern USBD_HandleTypeDef hUsbDeviceFS;
-  +
-   static bool is_connected (void)
-   {
-  -    return usb_linestate.pin.dtr && hal.get_elapsed_ticks() - usb_linestate.timestamp >= 15;
-  +    return hUsbDeviceFS.dev_state == USBD_STATE_CONFIGURED && usb_linestate.pin.dtr && hal.get_elapsed_ticks() - usb_linestate.timestamp >= 15;
-   }
-   
-   //
-  @@ -79,16 +81,22 @@
-  +    if(!is_connected()) {
-  +        txbuf.length = 0;
-  +        txbuf.s = txbuf.use_tx2data ? txbuf.data2 : txbuf.data;
-  +        return true;
-  +    }
-  +
-       txbuf.s = txbuf.use_tx2data ? txbuf.data2 : txbuf.data;
-   
-       while(CDC_Transmit_FS(txbuf.s, txbuf.length) == USBD_BUSY) {
-  -        if(!hal.stream_blocking_callback())
-  +        if(!hal.stream_blocking_callback() || !is_connected())
-               return false;
-       }
-   
-       if(txbuf.length % 64 == 0) {
-           while(CDC_Transmit_FS(&dummy, 0) == USBD_BUSY) {
-  -            if(!hal.stream_blocking_callback())
-  +            if(!hal.stream_blocking_callback() || !is_connected())
-                   return false;
-           }
-       }
-  @@ -108,7 +116,7 @@
-  -    if(length == 0)
-  +    if(length == 0 || !is_connected())
-           return;
-   
-       if(txbuf.length && (txbuf.length + length) > txbuf.max_length) {
-  @@ -141,12 +149,15 @@
-  +    if(!is_connected())
-  +        return true;
-  +
-       *s = c;
-   
-       if(txbuf.length)
-           usbWriteS((char *)s);
-       else while(CDC_Transmit_FS(s, 1) == USBD_BUSY) {
-  -        if(!hal.stream_blocking_callback())
-  +        if(!hal.stream_blocking_callback() || !is_connected())
-               return false;
-       }
-   
-  @@ -158,7 +169,7 @@
-  -    if(length == 0)
-  +    if(length == 0 || !is_connected())
-           return;
-   
-       if(txbuf.length && (txbuf.length + length) > txbuf.max_length) {
-  +17 -6
+diff --git a/Src/usb_serial.c b/Src/usb_serial.c
+index a91e52d..76a3908 100644
+--- a/Src/usb_serial.c
++++ b/Src/usb_serial.c
+@@ -39,9 +39,11 @@ static enqueue_realtime_command_ptr enqueue_realtime_command = protocol_enqueue_
+ 
+ volatile usb_linestate_t usb_linestate = {0};
+ 
++extern USBD_HandleTypeDef hUsbDeviceFS;
++
+ static bool is_connected (void)
+ {
+-    return usb_linestate.pin.dtr && hal.get_elapsed_ticks() - usb_linestate.timestamp >= 15;
++    return hUsbDeviceFS.dev_state == USBD_STATE_CONFIGURED && usb_linestate.pin.dtr && hal.get_elapsed_ticks() - usb_linestate.timestamp >= 15;
+ }
+ 
+ //
+@@ -79,16 +81,22 @@ static inline bool usb_write (void)
+ {
+     static uint8_t dummy = 0;
+ 
++    if(!is_connected()) {
++        txbuf.length = 0;
++        txbuf.s = txbuf.use_tx2data ? txbuf.data2 : txbuf.data;
++        return true;
++    }
++
+     txbuf.s = txbuf.use_tx2data ? txbuf.data2 : txbuf.data;
+ 
+     while(CDC_Transmit_FS(txbuf.s, txbuf.length) == USBD_BUSY) {
+-        if(!hal.stream_blocking_callback())
++        if(!hal.stream_blocking_callback() || !is_connected())
+             return false;
+     }
+ 
+     if(txbuf.length % 64 == 0) {
+         while(CDC_Transmit_FS(&dummy, 0) == USBD_BUSY) {
+-            if(!hal.stream_blocking_callback())
++            if(!hal.stream_blocking_callback() || !is_connected())
+                 return false;
+         }
+     }
+@@ -108,7 +116,7 @@ static void usbWriteS (const char *s)
+ {
+     size_t length = strlen(s);
+ 
+-    if(length == 0)
++    if(length == 0 || !is_connected())
+         return;
+ 
+     if(txbuf.length && (txbuf.length + length) > txbuf.max_length) {
+@@ -141,12 +149,15 @@ static bool usbPutC (const uint8_t c)
+ {
+     static uint8_t s[2] = "";
+ 
++    if(!is_connected())
++        return true;
++
+     *s = c;
+ 
+     if(txbuf.length)
+         usbWriteS((char *)s);
+     else while(CDC_Transmit_FS(s, 1) == USBD_BUSY) {
+-        if(!hal.stream_blocking_callback())
++        if(!hal.stream_blocking_callback() || !is_connected())
+             return false;
+     }
+ 
+@@ -158,7 +169,7 @@ static bool usbPutC (const uint8_t c)
+ //
+ static void usbWrite (const uint8_t *s, uint16_t length)
+ {
+-    if(length == 0)
++    if(length == 0 || !is_connected())
+         return;
+ 
+     if(txbuf.length && (txbuf.length + length) > txbuf.max_length) {

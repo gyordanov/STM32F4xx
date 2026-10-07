@@ -1,13 +1,13 @@
-planner.c | 2 +-
- 1 file changed, 1 insertion(+), 1 deletion(-)
-
---- Changes ---
-
-unknown
-  @@ -534,7 +534,7 @@ bool plan_buffer_line (float *target, plan_line_data_t *pl_data)
-  -    if((block->condition.jerk = !(block->condition.jog_motion || block->condition.system_motion || block->spindle.state.synchronized))) {
-  +    if((block->condition.jerk = !(block->condition.jog_motion || block->condition.system_motion || block->condition.rapid_motion || block->spindle.state.synchronized))) {
-           block->max_acceleration = limit_acceleration_by_axis_maximum(unit_vec);
-           block->jerk = limit_jerk_by_axis_maximum(unit_vec);
-     #if ENABLE_ACCELERATION_PROFILES
-  +1 -1
+diff --git a/planner.c b/planner.c
+index 8f6b650..8434bbe 100644
+--- a/planner.c
++++ b/planner.c
+@@ -534,7 +534,7 @@ bool plan_buffer_line (float *target, plan_line_data_t *pl_data)
+ //    block->acceleration_factor = pl_data->acceleration_factor;
+ #endif
+ #if ENABLE_JERK_ACCELERATION
+-    if((block->condition.jerk = !(block->condition.jog_motion || block->condition.system_motion || block->spindle.state.synchronized))) {
++    if((block->condition.jerk = !(block->condition.jog_motion || block->condition.system_motion || block->condition.rapid_motion || block->spindle.state.synchronized))) {
+         block->max_acceleration = limit_acceleration_by_axis_maximum(unit_vec);
+         block->jerk = limit_jerk_by_axis_maximum(unit_vec);
+   #if ENABLE_ACCELERATION_PROFILES

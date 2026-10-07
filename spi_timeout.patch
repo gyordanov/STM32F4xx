@@ -1,86 +1,144 @@
-Src/spi.c | 57 ++++++++++++++++++++++++++++++++++++++++++++++++++-------
- 1 file changed, 50 insertions(+), 7 deletions(-)
-
---- Changes ---
-
-unknown
-  @@ -24,6 +24,18 @@
-  +// SPI timeout using the DWT cycle counter (runs independent of SysTick,
-  +// which is masked during spi_bus_lock).  100 ms is generous — a 512-byte
-  +// DMA at the slowest prescaler takes well under 1 ms.
-  +#ifndef SPI_TIMEOUT_CYCLES
-  +#define SPI_TIMEOUT_CYCLES (SystemCoreClock / 10)   // 100 ms
-  +#endif
-  +// Single-byte timeout: one SPI byte at prescaler-256 ≈ 3 µs.  1 ms
-  +// is 300× margin.
-  +#ifndef SPI_BYTE_TIMEOUT_CYCLES
-  +#define SPI_BYTE_TIMEOUT_CYCLES (SystemCoreClock / 1000) // 1 ms
-  +#endif
-  +
-   #define SPIport(p) SPIportI(p)
-   #define SPIportI(p) SPI ## p
-   
-  @@ -471,7 +483,13 @@
-  -    while(!__HAL_SPI_GET_FLAG(&spi_port, SPI_FLAG_RXNE));
-  +    uint32_t start = DWT->CYCCNT;
-  +    while(!__HAL_SPI_GET_FLAG(&spi_port, SPI_FLAG_RXNE)) {
-  +        if((DWT->CYCCNT - start) > SPI_BYTE_TIMEOUT_CYCLES) {
-  +            __HAL_SPI_CLEAR_OVRFLAG(&spi_port);
-  +            return 0xFF;
-  +        }
-  +    }
-   
-       return (uint8_t)spi_port.Instance->DR;
-   }
-  @@ -480,8 +498,19 @@
-  -    while(!__HAL_SPI_GET_FLAG(&spi_port, SPI_FLAG_TXE));
-  -    while(!__HAL_SPI_GET_FLAG(&spi_port, SPI_FLAG_RXNE));
-  +    uint32_t start = DWT->CYCCNT;
-  +    while(!__HAL_SPI_GET_FLAG(&spi_port, SPI_FLAG_TXE)) {
-  +        if((DWT->CYCCNT - start) > SPI_BYTE_TIMEOUT_CYCLES) {
-  +            __HAL_SPI_CLEAR_OVRFLAG(&spi_port);
-  +            return 0xFF;
-  +        }
-  +    }
-  +    while(!__HAL_SPI_GET_FLAG(&spi_port, SPI_FLAG_RXNE)) {
-  +        if((DWT->CYCCNT - start) > SPI_BYTE_TIMEOUT_CYCLES) {
-  +            __HAL_SPI_CLEAR_OVRFLAG(&spi_port);
-  +            return 0xFF;
-  +        }
-  +    }
-   
-       __HAL_SPI_CLEAR_OVRFLAG(&spi_port);
-   
-  @@ -490,16 +519,30 @@
-  -    if(HAL_SPI_Transmit_DMA(&spi_port, data, len) == HAL_OK)
-  -        while(spi_port.State != HAL_SPI_STATE_READY);
-  +    if(HAL_SPI_Transmit_DMA(&spi_port, data, len) == HAL_OK) {
-  +        uint32_t start = DWT->CYCCNT;
-  +        while(spi_port.State != HAL_SPI_STATE_READY) {
-  +            if((DWT->CYCCNT - start) > SPI_TIMEOUT_CYCLES) {
-  +                HAL_SPI_Abort(&spi_port);
-  +                break;
-  +            }
-  +        }
-  +    }
-   
-       __HAL_DMA_DISABLE(&spi_dma_tx);
-   }
-   
-   void spi_read (uint8_t *data, uint16_t len)
-   {
-  -    if(HAL_SPI_Receive_DMA(&spi_port, data, len) == HAL_OK)
-  -        while(spi_port.State != HAL_SPI_STATE_READY);
-  +    if(HAL_SPI_Receive_DMA(&spi_port, data, len) == HAL_OK) {
-  +        uint32_t start = DWT->CYCCNT;
-  +        while(spi_port.State != HAL_SPI_STATE_READY) {
-  +            if((DWT->CYCCNT - start) > SPI_TIMEOUT_CYCLES) {
-  +                HAL_SPI_Abort(&spi_port);
-  +                break;
-  +            }
-  +        }
-  +    }
-   
-       __HAL_DMA_DISABLE(&spi_dma_rx);
-       __HAL_DMA_DISABLE(&spi_dma_tx);
-  +50 -7
+diff --git a/Src/spi.c b/Src/spi.c
+index 22f962d..b462b99 100644
+--- a/Src/spi.c
++++ b/Src/spi.c
+@@ -24,6 +24,43 @@
+ 
+ #if SPI_ENABLE
+ 
++// SPI timeout using the DWT cycle counter (runs independent of SysTick,
++// which is masked during spi_bus_lock).  100 ms is generous — a 512-byte
++// DMA at the slowest prescaler takes well under 1 ms.
++#ifndef SPI_TIMEOUT_CYCLES
++#define SPI_TIMEOUT_CYCLES (SystemCoreClock / 10)   // 100 ms
++#endif
++// Single-byte timeout: one SPI byte at prescaler-256 ≈ 3 µs.  1 ms
++// is 300× margin.
++#ifndef SPI_BYTE_TIMEOUT_CYCLES
++#define SPI_BYTE_TIMEOUT_CYCLES (SystemCoreClock / 1000) // 1 ms
++#endif
++
++// Diagnostic counter — visible via $I as [SPI TIMEOUTS:N]
++volatile uint32_t spi_timeout_count = 0;
++
++// SPI bus lock: prevents SysTick-driven network activity (enet_poll →
++// lwIP → send_lwip → W5500 SPI) from colliding with SD card SPI
++// operations running in the main loop.  Only SysTick is masked — DMA,
++// stepper timer, UART, and USB interrupts remain enabled.
++// Refcounted so nested lock/unlock pairs (critical section → spi_select)
++// work correctly.
++static volatile uint32_t spi_lock_depth = 0;
++
++void spi_bus_lock (void)
++{
++    if(spi_lock_depth++ == 0) {
++        SysTick->CTRL &= ~SysTick_CTRL_TICKINT_Msk;
++        __DSB();
++    }
++}
++
++void spi_bus_unlock (void)
++{
++    if(spi_lock_depth > 0 && --spi_lock_depth == 0)
++        SysTick->CTRL |= SysTick_CTRL_TICKINT_Msk;
++}
++
+ #define SPIport(p) SPIportI(p)
+ #define SPIportI(p) SPI ## p
+ 
+@@ -465,7 +502,14 @@ uint8_t spi_get_byte (void)
+ {
+ 	spi_port.Instance->DR = 0xFF; // Writing dummy data into Data register
+ 
+-    while(!__HAL_SPI_GET_FLAG(&spi_port, SPI_FLAG_RXNE));
++    uint32_t start = DWT->CYCCNT;
++    while(!__HAL_SPI_GET_FLAG(&spi_port, SPI_FLAG_RXNE)) {
++        if((DWT->CYCCNT - start) > SPI_BYTE_TIMEOUT_CYCLES) {
++            spi_timeout_count++;
++            __HAL_SPI_CLEAR_OVRFLAG(&spi_port);
++            return 0xFF;
++        }
++    }
+ 
+     return (uint8_t)spi_port.Instance->DR;
+ }
+@@ -474,8 +518,21 @@ uint8_t spi_put_byte (uint8_t byte)
+ {
+ 	spi_port.Instance->DR = byte;
+ 
+-    while(!__HAL_SPI_GET_FLAG(&spi_port, SPI_FLAG_TXE));
+-    while(!__HAL_SPI_GET_FLAG(&spi_port, SPI_FLAG_RXNE));
++    uint32_t start = DWT->CYCCNT;
++    while(!__HAL_SPI_GET_FLAG(&spi_port, SPI_FLAG_TXE)) {
++        if((DWT->CYCCNT - start) > SPI_BYTE_TIMEOUT_CYCLES) {
++            spi_timeout_count++;
++            __HAL_SPI_CLEAR_OVRFLAG(&spi_port);
++            return 0xFF;
++        }
++    }
++    while(!__HAL_SPI_GET_FLAG(&spi_port, SPI_FLAG_RXNE)) {
++        if((DWT->CYCCNT - start) > SPI_BYTE_TIMEOUT_CYCLES) {
++            spi_timeout_count++;
++            __HAL_SPI_CLEAR_OVRFLAG(&spi_port);
++            return 0xFF;
++        }
++    }
+ 
+     __HAL_SPI_CLEAR_OVRFLAG(&spi_port);
+ 
+@@ -484,8 +541,16 @@ uint8_t spi_put_byte (uint8_t byte)
+ 
+ bool spi_write (uint8_t *data, uint16_t len)
+ {
+-    if(HAL_SPI_Transmit_DMA(&spi_port, data, len) == HAL_OK)
+-        while(spi_port.State != HAL_SPI_STATE_READY);
++    if(HAL_SPI_Transmit_DMA(&spi_port, data, len) == HAL_OK) {
++        uint32_t start = DWT->CYCCNT;
++        while(spi_port.State != HAL_SPI_STATE_READY) {
++            if((DWT->CYCCNT - start) > SPI_TIMEOUT_CYCLES) {
++                spi_timeout_count++;
++                HAL_SPI_Abort(&spi_port);
++                break;
++            }
++        }
++    }
+ 
+     __HAL_DMA_DISABLE(&spi_dma_tx);
+ 
+@@ -494,8 +559,16 @@ bool spi_write (uint8_t *data, uint16_t len)
+ 
+ bool spi_read (uint8_t *data, uint16_t len)
+ {
+-    if(HAL_SPI_Receive_DMA(&spi_port, data, len) == HAL_OK)
+-        while(spi_port.State != HAL_SPI_STATE_READY);
++    if(HAL_SPI_Receive_DMA(&spi_port, data, len) == HAL_OK) {
++        uint32_t start = DWT->CYCCNT;
++        while(spi_port.State != HAL_SPI_STATE_READY) {
++            if((DWT->CYCCNT - start) > SPI_TIMEOUT_CYCLES) {
++                spi_timeout_count++;
++                HAL_SPI_Abort(&spi_port);
++                break;
++            }
++        }
++    }
+ 
+     __HAL_DMA_DISABLE(&spi_dma_rx);
+     __HAL_DMA_DISABLE(&spi_dma_tx);
+@@ -505,6 +578,8 @@ bool spi_read (uint8_t *data, uint16_t len)
+ 
+ bool spi_select (spi_slave_t *device)
+ {
++    spi_bus_lock();
++
+     if((spi_port.Instance->CR1 & SPI_BAUDRATEPRESCALER_256) != device->f_clock) {
+         spi_port.Instance->CR1 &= ~SPI_BAUDRATEPRESCALER_256;
+         spi_port.Instance->CR1 |= device->f_clock;
+@@ -519,6 +594,8 @@ bool spi_deselect (spi_slave_t *device)
+ {
+     DIGITAL_OUT((GPIO_TypeDef *)device->cs_port, device->cs_pin, 1);
+ 
++    spi_bus_unlock();
++
+     return true;
+ }
+ 
