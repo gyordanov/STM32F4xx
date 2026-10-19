@@ -11,7 +11,7 @@ order below to clean checkouts of these pins reproduces the working-tree files b
 | Submodule | Pin | Patches (apply order) |
 |---|---|---|
 | root (`Src/`) | driver tree at `origin/master` 7dfaf60 | `spi_timeout`, `usb_serial_txstate_deadlock`, `spi_contention_and_net_watchdog` (`Src/w5x00_ll_driver.c` part) |
-| `grbl/` | `c3a887e` | `planner_jerk_rapids`, `probe_protect_toolchange_suppress_grbl`, `toolchange_cycle_start_ack_grbl`, `wcs_rotation_core_grbl`, `wcs_rotation_storage_normalization` |
+| `grbl/` | `c3a887e` | `planner_jerk_rapids`, `probe_protect_toolchange_suppress_grbl`, `probe_protect_ignore_release_edge_grbl`, `toolchange_cycle_start_ack_grbl`, `wcs_rotation_core_grbl`, `wcs_rotation_storage_normalization` |
 | `networking/` | `a9d419e` | `websocket_pbuf_leak`, `websocket_mpg_infinite_loop`, `spi_contention_and_net_watchdog` (`networking/` part) |
 | `sdcard/` | `d0fe753` | `sdcard_job_survives_sender_disconnect` |
 
@@ -39,7 +39,7 @@ Run the check command first; only run the matching apply command if it succeeds.
 | Scope | Check | Apply |
 |---|---|---|
 | Root | `git apply --check spi_timeout.patch`<br>`git apply --check usb_serial_txstate_deadlock.patch` | `git apply spi_timeout.patch`<br>`git apply usb_serial_txstate_deadlock.patch` |
-| `grbl/` | `git -C grbl apply --check ../planner_jerk_rapids.patch`<br>`git -C grbl apply --check ../probe_protect_toolchange_suppress_grbl.patch`<br>`git -C grbl apply --check ../toolchange_cycle_start_ack_grbl.patch`<br>`git -C grbl apply --check ../wcs_rotation_core_grbl.patch`<br>`git -C grbl apply --check ../wcs_rotation_storage_normalization.patch` | `git -C grbl apply ../planner_jerk_rapids.patch`<br>`git -C grbl apply ../probe_protect_toolchange_suppress_grbl.patch`<br>`git -C grbl apply ../toolchange_cycle_start_ack_grbl.patch`<br>`git -C grbl apply ../wcs_rotation_core_grbl.patch`<br>`git -C grbl apply ../wcs_rotation_storage_normalization.patch` |
+| `grbl/` | `git -C grbl apply --check ../planner_jerk_rapids.patch`<br>`git -C grbl apply --check ../probe_protect_toolchange_suppress_grbl.patch`<br>`git -C grbl apply --check ../probe_protect_ignore_release_edge_grbl.patch`<br>`git -C grbl apply --check ../toolchange_cycle_start_ack_grbl.patch`<br>`git -C grbl apply --check ../wcs_rotation_core_grbl.patch`<br>`git -C grbl apply --check ../wcs_rotation_storage_normalization.patch` | `git -C grbl apply ../planner_jerk_rapids.patch`<br>`git -C grbl apply ../probe_protect_toolchange_suppress_grbl.patch`<br>`git -C grbl apply ../probe_protect_ignore_release_edge_grbl.patch`<br>`git -C grbl apply ../toolchange_cycle_start_ack_grbl.patch`<br>`git -C grbl apply ../wcs_rotation_core_grbl.patch`<br>`git -C grbl apply ../wcs_rotation_storage_normalization.patch` |
 | `networking/` | `git -C networking apply --check ../websocket_pbuf_leak.patch`<br>`git -C networking apply --check ../websocket_mpg_infinite_loop.patch` | `git -C networking apply ../websocket_pbuf_leak.patch`<br>`git -C networking apply ../websocket_mpg_infinite_loop.patch` |
 | `sdcard/` | `git -C sdcard apply --check ../sdcard_job_survives_sender_disconnect.patch` | `git -C sdcard apply ../sdcard_job_survives_sender_disconnect.patch` |
 

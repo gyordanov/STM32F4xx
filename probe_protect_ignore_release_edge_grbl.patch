@@ -1,0 +1,15 @@
+diff --git a/probe.c b/probe.c
+index d96519a..e2e9980 100644
+--- a/probe.c
++++ b/probe.c
+@@ -40,7 +40,9 @@ static void probe_irq_handler (uint8_t port, bool state)
+         if(!probe_state.was_probing) {
+             probe_state.was_probing = true;
+         }
+-    } else {
++    } else if(probe->get_input(probe->input) ^ probe_state.inverted) {
++        // Protection watches both edges; only the edge INTO contact is a crash. The release edge
++        // is the normal pull-off after a G38 that stopped at contact and must not raise Alarm 13.
+         control_signals_t signals = { .mask = hal.control.get_state().mask };
+         signals.probe_triggered = On;
+         hal.control.interrupt_callback(signals);
