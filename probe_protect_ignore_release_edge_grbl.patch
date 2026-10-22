@@ -1,8 +1,21 @@
 diff --git a/probe.c b/probe.c
-index d96519a..e2e9980 100644
+index d96519a..5a5edd3 100644
 --- a/probe.c
 +++ b/probe.c
-@@ -40,7 +40,9 @@ static void probe_irq_handler (uint8_t port, bool state)
+@@ -20,6 +20,12 @@
+ */
+ 
+ #include "hal.h"
++#include "task.h"
++
++// Protection re-arms only after the input has read clear for this many consecutive polls,
++// so contact chatter while pulling off a bare-metal touch (dowel on ring) is not a crash.
++#define PROBE_PROTECT_REARM_POLL_MS 5
++#define PROBE_PROTECT_REARM_CLEAR_POLLS 4
+ 
+ typedef struct {
+     probe_id_t probe_id;
+@@ -40,16 +46,42 @@ static void probe_irq_handler (uint8_t port, bool state)
          if(!probe_state.was_probing) {
              probe_state.was_probing = true;
          }
@@ -13,3 +26,65 @@ index d96519a..e2e9980 100644
          control_signals_t signals = { .mask = hal.control.get_state().mask };
          signals.probe_triggered = On;
          hal.control.interrupt_callback(signals);
+     }
+ }
+ 
++static void probe_protect_rearm (void *data)
++{
++    static uint_fast8_t clear_polls = 0;
++
++    if(data)
++        clear_polls = 0;
++
++    if(probe_state.is_probing || probe_state.irq_mode != IRQ_Mode_Change || probe->flags.guarded)
++        return;
++
++    if(probe->get_input(probe->input) ^ probe_state.inverted)
++        clear_polls = 0;
++    else if(++clear_polls >= PROBE_PROTECT_REARM_CLEAR_POLLS) {
++        if(ioport_enable_irq(probe->port, IRQ_Mode_Change, probe_irq_handler))
++            probe->flags.guarded = probe_state.irq_enabled = On;
++        report_add_realtime(Report_ProbeProtect);
++        return;
++    }
++
++    task_add_delayed(probe_protect_rearm, NULL, PROBE_PROTECT_REARM_POLL_MS);
++}
++
+ // Toggle probe connected status.
+ FLASHMEM static void probe_connected_toggle (void)
+ {
++    task_delete(probe_protect_rearm, NULL);
++
+     if(!probe_state.is_probing) {
+         if((probe->flags.connected = probe_state.connected = !probe_state.connected)) {
+             if(probe->flags.watchable && settings.probe.enable_protection)
+@@ -69,6 +101,8 @@ FLASHMEM static void probe_configure (bool is_probe_away, bool probing)
+ {
+     bool invert = !!(settings.probe.value & probe->inverted_bit.value);
+ 
++    task_delete(probe_protect_rearm, NULL);
++
+     probe_state.inverted = is_probe_away ? !invert : invert;
+ 
+     if(probing) {
+@@ -80,11 +114,17 @@ FLASHMEM static void probe_configure (bool is_probe_away, bool probing)
+     } else
+         probe_state.irq_mode = probe->flags.connected && probe->flags.watchable && settings.probe.enable_protection ? IRQ_Mode_Change : IRQ_Mode_None;
+ 
+-    if(ioport_enable_irq(probe->port, (pin_irq_mode_t)probe_state.irq_mode, probe_irq_handler)) {
+-        probe_state.irq_enabled = probe_state.irq_mode != IRQ_Mode_None;
++    bool defer_guard = !probing && probe_state.irq_mode == IRQ_Mode_Change;
++    pin_irq_mode_t irq_mode = defer_guard ? IRQ_Mode_None : (pin_irq_mode_t)probe_state.irq_mode;
++
++    if(ioport_enable_irq(probe->port, irq_mode, probe_irq_handler)) {
++        probe_state.irq_enabled = irq_mode != IRQ_Mode_None;
+         probe->flags.guarded = !probing && probe_state.irq_enabled;
+     }
+ 
++    if(defer_guard)
++        task_add_delayed(probe_protect_rearm, (void *)1, PROBE_PROTECT_REARM_POLL_MS);
++
+     if(settings.probe.enable_protection)
+         report_add_realtime(Report_ProbeProtect);
+ 
