@@ -22,6 +22,7 @@
 #include "main.h"
 #include "stm32f4xx_it.h"
 #include "driver.h"
+#include "crash_log.h"
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 /* USER CODE END Includes */
@@ -82,19 +83,18 @@ void NMI_Handler(void)
 /*
  * Crash diagnostics — saves fault info to backup SRAM and reboots.
  *
- * After reboot, $I shows [CRASH:type PC:xxxxxxxx LR:xxxxxxxx UPTIME:Ns]
- * so we know what happened and where.
- *
+ * After reboot, $I shows [LAST CRASH...] lines (see Src/my_plugin.c).
  * STM32F4 backup SRAM (4KB at 0x40024000) is battery-backed and
- * survives reset.  We use the first 32 bytes as a crash log.
+ * survives reset.  Layout: Inc/crash_log.h.
  */
-#define CRASH_LOG_BASE  ((volatile uint32_t *)0x40024000)
-#define CRASH_MAGIC     0xDEAD0FAU
-// Layout: [0]=magic [1]=fault_type [2]=PC [3]=LR [4]=uptime_ms
-//         [5]=CFSR [6]=HFSR [7]=BFAR
 
-__attribute__((used))
-static void save_crash_and_reset (uint32_t fault_type, uint32_t *stack)
+// The faulting stack may be exhausted, so the capture never runs on it.
+__attribute__((used, aligned(8))) uint32_t crash_capture_stack[64];
+
+extern uint32_t _estack;
+
+__attribute__((used, noreturn))
+void crash_capture_and_reset (uint32_t fault_type, const uint32_t *stack, uint32_t exc_return)
 {
     // Enable backup SRAM clock + power
     __HAL_RCC_PWR_CLK_ENABLE();
@@ -102,15 +102,33 @@ static void save_crash_and_reset (uint32_t fault_type, uint32_t *stack)
     __HAL_RCC_BKPSRAM_CLK_ENABLE();
 
     volatile uint32_t *log = CRASH_LOG_BASE;
-    log[0] = CRASH_MAGIC;
-    log[1] = fault_type;
-    log[2] = stack[6];  // PC (return address from stacked frame)
-    log[3] = stack[5];  // LR (link register)
-    log[4] = uwTick;    // uptime in ms
-    log[5] = SCB->CFSR; // Configurable Fault Status Register
-    log[6] = SCB->HFSR; // Hard Fault Status Register
-    log[7] = SCB->BFAR; // Bus Fault Address Register
+    log[CRASH_W_MAGIC] = 0; // a capture cut short must not validate old words under the new fault
 
+    // Dereferencing an SP outside RAM would fault again and lock up with no record.
+    uint32_t sp = (uint32_t)stack;
+    bool frame_ok = !(sp & 3U) && sp >= SRAM1_BASE && sp <= (uint32_t)&_estack - 32U;
+
+    log[CRASH_W_R0]  = frame_ok ? stack[0] : 0;
+    log[CRASH_W_R1]  = frame_ok ? stack[1] : 0;
+    log[CRASH_W_R2]  = frame_ok ? stack[2] : 0;
+    log[CRASH_W_R3]  = frame_ok ? stack[3] : 0;
+    log[CRASH_W_R12] = frame_ok ? stack[4] : 0;
+    log[CRASH_W_LR]  = frame_ok ? stack[5] : 0;
+    log[CRASH_W_PC]  = frame_ok ? stack[6] : 0;
+    log[CRASH_W_XPSR] = frame_ok ? stack[7] : 0;
+    log[CRASH_W_FRAME_OK] = frame_ok;
+    log[CRASH_W_SP] = sp;
+    log[CRASH_W_EXC_RETURN] = exc_return;
+    log[CRASH_W_TYPE] = fault_type;
+    log[CRASH_W_UPTIME_MS] = uwTick;
+    log[CRASH_W_CFSR] = SCB->CFSR;
+    log[CRASH_W_HFSR] = SCB->HFSR;
+    log[CRASH_W_BFAR] = SCB->BFAR;
+    log[CRASH_W_CRUMB] = log[CRASH_W_LIVE_CRUMB];
+    log[CRASH_W_JOB] = log[CRASH_W_LIVE_JOB];
+
+    __DSB();
+    log[CRASH_W_MAGIC] = CRASH_MAGIC;
     __DSB();
 
     NVIC_SystemReset();
@@ -119,19 +137,24 @@ static void save_crash_and_reset (uint32_t fault_type, uint32_t *stack)
 // The stacked frame on Cortex-M4 exception entry is:
 // SP+0: R0, SP+4: R1, SP+8: R2, SP+12: R3,
 // SP+16: R12, SP+20: LR, SP+24: PC, SP+28: xPSR
-// We need to figure out which stack pointer was active (MSP or PSP).
+// EXC_RETURN bit 2 says which stack holds it (MSP or PSP). Naked, because any compiler
+// prologue would move SP and clobber LR before they are read.
 
 #define FAULT_HANDLER(name, type_id)                            \
-void name(void) {                                               \
-    uint32_t *sp;                                               \
+__attribute__((naked)) void name(void) {                        \
     __asm volatile (                                            \
+        "MOV   R2, LR     \n"                                  \
         "TST   LR, #4     \n"                                  \
         "ITE   EQ         \n"                                  \
-        "MRSEQ %0, MSP    \n"                                  \
-        "MRSNE %0, PSP    \n"                                  \
-        : "=r" (sp)                                             \
+        "MRSEQ R1, MSP    \n"                                  \
+        "MRSNE R1, PSP    \n"                                  \
+        "MOVS  R0, %[type] \n"                                 \
+        "MOVW  R3, #:lower16:crash_capture_stack+256 \n"       \
+        "MOVT  R3, #:upper16:crash_capture_stack+256 \n"       \
+        "MSR   MSP, R3    \n"                                  \
+        "B     crash_capture_and_reset \n"                     \
+        : : [type] "I" (type_id)                                \
     );                                                          \
-    save_crash_and_reset(type_id, sp);                          \
 }
 
 FAULT_HANDLER(HardFault_Handler,  1)

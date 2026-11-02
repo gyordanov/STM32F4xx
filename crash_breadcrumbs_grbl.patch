@@ -1,0 +1,62 @@
+diff --git a/gcode.c b/gcode.c
+index 0d4275c..b32b596 100644
+--- a/gcode.c
++++ b/gcode.c
+@@ -26,6 +26,7 @@
+ #include <stdlib.h>
+ 
+ #include "hal.h"
++#include "crash_log.h" // DIAG-CRASH-CRUMB
+ #include "motion_control.h"
+ #include "protocol.h"
+ #include "state_machine.h"
+@@ -5146,6 +5147,9 @@ status_code_t gc_execute_block (char *block)
+             // and [M-code 7,8,9] reset to [G1,G17,G90,G94,G40,G54,M5,M9,M48]. The remaining modal groups
+             // [G-code 4,6,8,10,13,14,15] and [M-code 4,5,6] and the modal words [F,S,T,H] do not reset.
+ 
++            CRASH_CRUMB(CrashStep_M2_Enter); // DIAG-CRASH-CRUMB
++            CRASH_JOB_NOTE((hal.stream.file ? 1 : 0) | (hal.stream.state.m98_macro_prescan ? 2 : 0) | (check_mode ? 4 : 0) | (gc_state.tool_change ? 8 : 0) | ((uint32_t)hal.stream.type << 8) | ((uint32_t)gc_block.modal.program_flow << 24)); // DIAG-CRASH-CRUMB
++
+             if(!check_mode && gc_block.modal.program_flow == ProgramFlow_CompletedM30 && hal.pallet_shuttle)
+                 hal.pallet_shuttle();
+ 
+@@ -5203,6 +5207,7 @@ status_code_t gc_execute_block (char *block)
+             // Execute coordinate change and spindle/coolant stop.
+             if(!check_mode) {
+ 
++                CRASH_CRUMB(CrashStep_M2_SettingsRead); // DIAG-CRASH-CRUMB
+                 if(!(settings_read_coord_data(gc_state.modal.g5x_offset.id, &gc_state.modal.g5x_offset.data))) {
+                     gc_state.modal.program_flow = ProgramFlow_Running; // Reset program flow.
+                     RETURN(Status_SettingReadFail);
+@@ -5218,24 +5223,31 @@ status_code_t gc_execute_block (char *block)
+ 
+                 system_flag_wco_change(); // Set to refresh immediately just in case something altered.
+ 
++                CRASH_CRUMB(CrashStep_M2_SpindleOff); // DIAG-CRASH-CRUMB
+                 spindle_all_off(false);
++                CRASH_CRUMB(CrashStep_M2_CoolantOff); // DIAG-CRASH-CRUMB
+                 hal.coolant.set_state(gc_state.modal.coolant);
+                 report_add_realtime(Report_Spindle); // Set to report change
+                 report_add_realtime(Report_Coolant); // immediately.
+             }
+ 
++            CRASH_CRUMB(CrashStep_M2_OnProgramCompleted); // DIAG-CRASH-CRUMB
+             if(grbl.on_program_completed)
+                 grbl.on_program_completed(gc_state.modal.program_flow, check_mode);
+ 
++            CRASH_CRUMB(CrashStep_M2_AtExit); // DIAG-CRASH-CRUMB
+             // Clear any pending output commands etc...
+             gc_at_exit(hal.stream.state.m98_macro_prescan ? Status_Handled : Status_UserException);
+ 
++            CRASH_CRUMB(CrashStep_M2_NgcInvalidate); // DIAG-CRASH-CRUMB
+ #if NGC_PARAMETERS_ENABLE
+             ngc_modal_state_invalidate();
+ #endif
+ 
++            CRASH_CRUMB(CrashStep_M2_EndMessage); // DIAG-CRASH-CRUMB
+             if(!check_mode || !settings.flags.m98_prescan_enable)
+                 grbl.report.feedback_message(Message_ProgramEnd);
++            CRASH_CRUMB(CrashStep_M2_Done); // DIAG-CRASH-CRUMB
+         }
+         gc_state.modal.program_flow = ProgramFlow_Running; // Reset program flow.
+     }

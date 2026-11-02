@@ -66,31 +66,20 @@ Modified to call `spi_bus_lock()` / `spi_bus_unlock()` around all SD card SPI op
 Hooked into `grbl.on_report_options` to extend `$I` output with:
 - `[SPI TIMEOUTS:N]`
 - `[UPTIME:Xh Xm Xs]`
-- `[LAST CRASH:type PC:0xXXXXXXXX LR:0xXXXXXXXX CFSR:0xXXXXXXXX after Ns]` (if fault occurred since last clear)
+- `[LAST CRASH:...]`, `[LAST CRASH REGS:...]`, `[LAST CRASH CTX:...]` (if fault occurred since last clear; format in `crash_breadcrumbs.md`)
 
 Hooked into `grbl.on_unknown_sys_command` to add `$CRASHCLR` command (clears the backup SRAM crash log).
 
-Backup SRAM layout at `0x40024000`:
-```
-log[0] = CRASH_MAGIC (0xDEAD0FAU)
-log[1] = fault_type (1=HardFault 2=MemManage 3=BusFault 4=UsageFault)
-log[2] = PC (return address from stacked frame)
-log[3] = LR (link register)
-log[4] = uptime in ms at fault time
-log[5] = SCB->CFSR (Configurable Fault Status Register)
-log[6] = SCB->HFSR (Hard Fault Status Register)
-log[7] = SCB->BFAR (Bus Fault Address Register)
-log[8] = RCC->CSR snapshot (reset cause flags, captured at boot)
-```
+Backup SRAM layout at `0x40024000`: `Inc/crash_log.h`.
 
 On every boot, `my_plugin_init()` enables backup SRAM, captures `RCC->CSR` → `log[8]`,
-then clears the hardware flags with `__HAL_RCC_CLEAR_RESET_FLAGS()`.
+clears the live breadcrumb words, then clears the hardware flags with `__HAL_RCC_CLEAR_RESET_FLAGS()`.
 
 Also hooks `grbl.on_stream_changed` to inject `M1` (optional stop) when an SD card stream begins.
 
 ### 7. `Src/stm32f4xx_it.c` — Auto-reboot fault handlers
-Replaces all `while(1)` fault handlers with `save_crash_and_reset()`:
-- Captures fault type, PC, LR, uptime, CFSR/HFSR/BFAR to backup SRAM
+Replaces all `while(1)` fault handlers with naked stubs that call `crash_capture_and_reset()` on a private stack:
+- Captures fault type, the stacked frame, EXC_RETURN, SP, uptime, CFSR/HFSR/BFAR and the last breadcrumb to backup SRAM
 - Calls `NVIC_SystemReset()` so the controller comes back instead of staying dead
 - Crash log persists across reset (battery-backed SRAM)
 - After reboot, `$I` shows the crash details until `$CRASHCLR` is run

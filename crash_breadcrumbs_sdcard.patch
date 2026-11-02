@@ -1,0 +1,76 @@
+diff --git a/fs_stream.c b/fs_stream.c
+index 5d0e138..1255b77 100644
+--- a/fs_stream.c
++++ b/fs_stream.c
+@@ -37,6 +37,7 @@
+ #include "grbl/strutils.h"
+ #include "grbl/vfs.h"
+ #include "grbl/task.h"
++#include "crash_log.h" // DIAG-CRASH-CRUMB
+ 
+ #include "fs_stream.h"
+ #include "macros.h"
+@@ -233,7 +234,9 @@ static int scan_dir (char *path, uint_fast8_t depth, char *buf, bool filtered)
+ FLASHMEM static void file_close (void)
+ {
+     if(file.handle) {
++        CRASH_CRUMB(CrashStep_Fs_FileClose); // DIAG-CRASH-CRUMB
+         vfs_close(file.handle);
++        CRASH_CRUMB(CrashStep_Fs_FileClosed); // DIAG-CRASH-CRUMB
+         if(hal.stream.file == file.handle)
+             stream_set_file(NULL, NULL);
+         file.handle = NULL;
+@@ -302,6 +305,7 @@ FLASHMEM static status_code_t list_files (bool filtered)
+ 
+ FLASHMEM static void stream_end_job (bool flush)
+ {
++    CRASH_CRUMB(CrashStep_Fs_EndJob); // DIAG-CRASH-CRUMB
+     file_close();
+ 
+     if(grbl.on_program_completed == onProgramCompleted)
+@@ -319,6 +323,7 @@ FLASHMEM static void stream_end_job (bool flush)
+ 
+     grbl.on_stream_changed = on_stream_changed;
+ 
++    CRASH_CRUMB(CrashStep_Fs_EndJobRestore); // DIAG-CRASH-CRUMB
+     memcpy(&hal.stream, &active_stream, offsetof(io_stream_t, report)); // Restore stream pointers,
+     active_stream.type = StreamType_Null;                               // ...
+     hal.stream.set_enqueue_rt_handler(enqueue_realtime_command);        // real time command handling and
+@@ -329,11 +334,13 @@ FLASHMEM static void stream_end_job (bool flush)
+ 
+     status_message = NULL;
+ 
++    CRASH_CRUMB(CrashStep_Fs_EndJobFlush); // DIAG-CRASH-CRUMB
+     if(flush)                                                           // Flush input buffer?
+         hal.stream.reset_read_buffer();                                 // Yes, do it.
+ 
+     frewind = false;
+ 
++    CRASH_CRUMB(CrashStep_Fs_EndJobStreamChanged); // DIAG-CRASH-CRUMB
+     if(grbl.on_stream_changed)
+         grbl.on_stream_changed();
+ }
+@@ -437,6 +444,7 @@ FLASHMEM static line_number_t onLineNumberAssigned (line_number_t line_number)
+ 
+ FLASHMEM static void onProgramCompleted (program_flow_t program_flow, bool check_mode)
+ {
++    CRASH_CRUMB(CrashStep_Fs_Completed); // DIAG-CRASH-CRUMB
+     if(file.scan_subs) {
+         if(!hal.stream.state.m98_macro_prescan && !(hal.stream.state.m98_macro_prescan = program_flow == ProgramFlow_CompletedM2 || program_flow == ProgramFlow_CompletedM30)) {
+             file.scan_subs = false;
+@@ -450,6 +458,7 @@ FLASHMEM static void onProgramCompleted (program_flow_t program_flow, bool check
+         frewind = frewind || program_flow == ProgramFlow_CompletedM2;
+ #endif
+         if((frewind && !hal.stream.state.webui_connected) || program_flow == ProgramFlow_Return) {
++            CRASH_CRUMB(CrashStep_Fs_Rewind); // DIAG-CRASH-CRUMB
+             file_rewind();
+             if(program_flow != ProgramFlow_Return) {
+                 hal.stream.read = await_cycle_start;
+@@ -463,6 +472,7 @@ FLASHMEM static void onProgramCompleted (program_flow_t program_flow, bool check
+             stream_end_job(true);
+     }
+ 
++    CRASH_CRUMB(CrashStep_Fs_ChainCompleted); // DIAG-CRASH-CRUMB
+     if(on_program_completed)
+         on_program_completed(program_flow, check_mode);
+ }

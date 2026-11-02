@@ -14,19 +14,34 @@
 #include "grbl/hal.h"
 #include "grbl/gcode.h"
 #include "main.h"
+#include "crash_log.h"
 
 // From spi.c — SPI timeout diagnostic counter
 extern volatile uint32_t spi_timeout_count;
 
-// Crash log in backup SRAM (written by fault handlers in stm32f4xx_it.c)
-#define CRASH_LOG_BASE  ((volatile uint32_t *)0x40024000)
-#define CRASH_MAGIC     0xDEAD0FAU
-// Layout: [0]=magic [1]=fault_type [2]=PC [3]=LR [4]=uptime_ms
-//         [5]=CFSR [6]=HFSR [7]=BFAR [8]=last RCC->CSR snapshot
-
-#define RESET_CSR_OFFSET 8
-
 static const char *fault_names[] = { "?", "HardFault", "MemManage", "BusFault", "UsageFault" };
+
+static const char *crash_step_names[] = {
+    [CrashStep_None] = "none",
+    [CrashStep_M2_Enter] = "m2_enter",
+    [CrashStep_M2_SettingsRead] = "m2_settings",
+    [CrashStep_M2_SpindleOff] = "m2_spindle_off",
+    [CrashStep_M2_CoolantOff] = "m2_coolant_off",
+    [CrashStep_M2_OnProgramCompleted] = "m2_on_completed",
+    [CrashStep_M2_AtExit] = "m2_at_exit",
+    [CrashStep_M2_NgcInvalidate] = "m2_ngc_invalidate",
+    [CrashStep_M2_EndMessage] = "m2_end_msg",
+    [CrashStep_M2_Done] = "m2_done",
+    [CrashStep_Fs_Completed] = "fs_completed",
+    [CrashStep_Fs_Rewind] = "fs_rewind",
+    [CrashStep_Fs_ChainCompleted] = "fs_chain",
+    [CrashStep_Fs_EndJob] = "fs_end_job",
+    [CrashStep_Fs_EndJobRestore] = "fs_restore",
+    [CrashStep_Fs_EndJobFlush] = "fs_flush",
+    [CrashStep_Fs_EndJobStreamChanged] = "fs_stream_changed",
+    [CrashStep_Fs_FileClose] = "fs_file_close",
+    [CrashStep_Fs_FileClosed] = "fs_file_closed"
+};
 
 static char *u32hex (uint32_t v)
 {
@@ -68,7 +83,7 @@ static status_code_t crashclr_command (sys_state_t state, char *line)
         __HAL_RCC_PWR_CLK_ENABLE();
         HAL_PWR_EnableBkUpAccess();
         __HAL_RCC_BKPSRAM_CLK_ENABLE();
-        log[0] = 0;
+        log[CRASH_W_MAGIC] = 0;
         hal.stream.write("[CRASH LOG CLEARED]" ASCII_EOL);
         return Status_OK;
     }
@@ -124,28 +139,62 @@ static void report_options (bool newopt)
 
         // Report last reset cause + last crash from backup SRAM
         volatile uint32_t *log = CRASH_LOG_BASE;
-        report_reset_cause(log[RESET_CSR_OFFSET]);
+        report_reset_cause(log[CRASH_W_RESET_CSR]);
 
-        if(log[0] == CRASH_MAGIC) {
-            uint32_t fault = log[1];
+        if(log[CRASH_W_MAGIC] == CRASH_MAGIC) {
+            uint32_t fault = log[CRASH_W_TYPE];
             const char *name = fault >= 1 && fault <= 4 ? fault_names[fault] : fault_names[0];
-            uint32_t crash_sec = log[4] / 1000;
+            uint32_t crash_sec = log[CRASH_W_UPTIME_MS] / 1000;
 
             hal.stream.write("[LAST CRASH:");
             hal.stream.write(name);
             hal.stream.write(" PC:0x");
-            hal.stream.write(u32hex(log[2]));
+            hal.stream.write(u32hex(log[CRASH_W_PC]));
             hal.stream.write(" LR:0x");
-            hal.stream.write(u32hex(log[3]));
+            hal.stream.write(u32hex(log[CRASH_W_LR]));
             hal.stream.write(" CFSR:0x");
-            hal.stream.write(u32hex(log[5]));
+            hal.stream.write(u32hex(log[CRASH_W_CFSR]));
             hal.stream.write(" HFSR:0x");
-            hal.stream.write(u32hex(log[6]));
+            hal.stream.write(u32hex(log[CRASH_W_HFSR]));
             hal.stream.write(" BFAR:0x");
-            hal.stream.write(u32hex(log[7]));
+            hal.stream.write(u32hex(log[CRASH_W_BFAR]));
             hal.stream.write(" after ");
             hal.stream.write(uitoa(crash_sec));
             hal.stream.write("s]" ASCII_EOL);
+
+            hal.stream.write("[LAST CRASH REGS:R0:0x");
+            hal.stream.write(u32hex(log[CRASH_W_R0]));
+            hal.stream.write(" R1:0x");
+            hal.stream.write(u32hex(log[CRASH_W_R1]));
+            hal.stream.write(" R2:0x");
+            hal.stream.write(u32hex(log[CRASH_W_R2]));
+            hal.stream.write(" R3:0x");
+            hal.stream.write(u32hex(log[CRASH_W_R3]));
+            hal.stream.write(" R12:0x");
+            hal.stream.write(u32hex(log[CRASH_W_R12]));
+            hal.stream.write(" xPSR:0x");
+            hal.stream.write(u32hex(log[CRASH_W_XPSR]));
+            hal.stream.write("]" ASCII_EOL);
+
+            uint32_t crumb = log[CRASH_W_CRUMB];
+            uint32_t step = crumb & 0xFFU;
+            // Both ticks are shifted up so the 24-bit crumb tick subtracts correctly across its wrap.
+            uint32_t step_age_ms = ((log[CRASH_W_UPTIME_MS] << 8) - (crumb & ~0xFFU)) >> 8;
+
+            hal.stream.write("[LAST CRASH CTX:EXC:0x");
+            hal.stream.write(u32hex(log[CRASH_W_EXC_RETURN]));
+            hal.stream.write(" SP:0x");
+            hal.stream.write(u32hex(log[CRASH_W_SP]));
+            hal.stream.write(log[CRASH_W_FRAME_OK] ? " FRAME:ok" : " FRAME:bad_sp");
+            hal.stream.write(" STEP:");
+            hal.stream.write(uitoa(step));
+            hal.stream.write(":");
+            hal.stream.write(step < sizeof(crash_step_names) / sizeof(crash_step_names[0]) ? crash_step_names[step] : "?");
+            hal.stream.write(" AGE:");
+            hal.stream.write(step == CrashStep_None ? "-" : uitoa(step_age_ms));
+            hal.stream.write("ms JOB:0x");
+            hal.stream.write(u32hex(log[CRASH_W_JOB]));
+            hal.stream.write("]" ASCII_EOL);
             // Persists until cleared with $CRASHCLR
         }
     }
@@ -161,7 +210,10 @@ void my_plugin_init (void)
     __HAL_RCC_BKPSRAM_CLK_ENABLE();
 
     volatile uint32_t *log = CRASH_LOG_BASE;
-    log[RESET_CSR_OFFSET] = RCC->CSR;
+    log[CRASH_W_RESET_CSR] = RCC->CSR;
+    // Crumbs from the previous boot would carry a meaningless tick into the next crash record.
+    log[CRASH_W_LIVE_CRUMB] = 0;
+    log[CRASH_W_LIVE_JOB] = 0;
     __DSB();
     __HAL_RCC_CLEAR_RESET_FLAGS();
 
