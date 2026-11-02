@@ -1,0 +1,102 @@
+diff --git a/gcode.c b/gcode.c
+index 49a2f36..0d4275c 100644
+--- a/gcode.c
++++ b/gcode.c
+@@ -946,6 +946,9 @@ FLASHMEM void gc_init (bool stop)
+ #endif
+ #if ENABLE_ACCELERATION_PROFILES
+     gc_state.modal.acceleration_factor = gc_get_accel_factor(0); // Initialize machine with default
++#if ENABLE_JERK_ACCELERATION
++    gc_state.modal.jerk_off = false;
++#endif
+ #endif
+ 
+ 
+@@ -3344,10 +3347,19 @@ status_code_t gc_execute_block (char *block)
+             if(gc_block.words.e)
+                 RETURN(Status_GcodeUnsupportedCommand);
+ 
+-            if(gc_block.words.p && (gc_block.values.p < 1.0f || gc_block.values.p > 5.0f))
++#if ENABLE_JERK_ACCELERATION
++            // P6 is matched exactly so values between 5 and 6 stay out of range as before.
++            bool jerk_off = gc_block.words.p && gc_block.values.p == 6.0f;
++#else
++            const bool jerk_off = false;
++#endif
++            if(gc_block.words.p && !jerk_off && (gc_block.values.p < 1.0f || gc_block.values.p > 5.0f))
+                 RETURN(Status_GcodeValueOutOfRange);
+ 
+-            gc_state.modal.acceleration_factor = gc_get_accel_factor(gc_block.words.p ? (uint8_t)gc_block.values.p - 1 : 0);
++            gc_state.modal.acceleration_factor = gc_get_accel_factor(gc_block.words.p && !jerk_off ? (uint8_t)gc_block.values.p - 1 : 0);
++#if ENABLE_JERK_ACCELERATION
++            gc_state.modal.jerk_off = jerk_off;
++#endif
+             gc_block.words.p = Off;
+             break;
+ #endif
+@@ -4164,6 +4176,9 @@ status_code_t gc_execute_block (char *block)
+     plan_data.condition.target_validated = plan_data.condition.target_valid = sys.soft_limits.mask == 0;
+ #if ENABLE_ACCELERATION_PROFILES
+     plan_data.acceleration_factor = gc_state.modal.acceleration_factor;
++#if ENABLE_JERK_ACCELERATION
++    plan_data.jerk_off = gc_state.modal.jerk_off;
++#endif
+ #endif
+ 
+     // Intercept jog commands and complete error checking for valid jog commands and execute.
+@@ -5157,6 +5172,9 @@ status_code_t gc_execute_block (char *block)
+             gc_state.modal.override_ctrl.spindle_rpm_disable = Off;
+ #if ENABLE_ACCELERATION_PROFILES
+             gc_state.modal.acceleration_factor = gc_get_accel_factor(0);
++#if ENABLE_JERK_ACCELERATION
++            gc_state.modal.jerk_off = false;
++#endif
+ #endif
+             for(idx = 0; idx < N_SYS_SPINDLE; idx++) {
+                 if(gc_state.modal.spindle[idx].hal) {
+diff --git a/gcode.h b/gcode.h
+index 18ac54c..5b8f131 100644
+--- a/gcode.h
++++ b/gcode.h
+@@ -569,6 +569,9 @@ typedef struct {
+     bool canned_cycle_active;
+ #if ENABLE_ACCELERATION_PROFILES
+     float acceleration_factor;           //!< {G187} currently active factor of acceleration profile
++#if ENABLE_JERK_ACCELERATION
++    bool jerk_off;                       //!< {G187 P6} plan feed moves trapezoidal, without jerk
++#endif
+ #endif
+     float spline_pq[2];                  //!< {G5}
+ //@}
+diff --git a/planner.c b/planner.c
+index c615a55..cd5e0d8 100644
+--- a/planner.c
++++ b/planner.c
+@@ -536,7 +536,12 @@ bool plan_buffer_line (float *target, plan_line_data_t *pl_data)
+ //    block->acceleration_factor = pl_data->acceleration_factor;
+ #endif
+ #if ENABLE_JERK_ACCELERATION
+-    if((block->condition.jerk = !(block->condition.jog_motion || block->condition.system_motion || block->condition.rapid_motion || block->spindle.state.synchronized))) {
++  #if ENABLE_ACCELERATION_PROFILES
++    bool jerk_off = pl_data->jerk_off;
++  #else
++    const bool jerk_off = false;
++  #endif
++    if((block->condition.jerk = !(jerk_off || block->condition.jog_motion || block->condition.system_motion || block->condition.rapid_motion || block->spindle.state.synchronized))) {
+         block->max_acceleration = limit_acceleration_by_axis_maximum(unit_vec);
+         block->jerk = limit_jerk_by_axis_maximum(unit_vec);
+   #if ENABLE_ACCELERATION_PROFILES
+diff --git a/planner.h b/planner.h
+index 717b188..2fa2a6e 100644
+--- a/planner.h
++++ b/planner.h
+@@ -135,6 +135,9 @@ typedef struct {
+ #endif
+ #if ENABLE_ACCELERATION_PROFILES
+     float acceleration_factor;        // Stores the currently used acceleration factor.
++#if ENABLE_JERK_ACCELERATION
++    bool jerk_off;                    // G187 P6: plan trapezoidal even for feed moves.
++#endif
+ #endif
+ #if ENABLE_PATH_BLENDING
+     float path_tolerance;           //!< Path blending tolerance.

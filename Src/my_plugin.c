@@ -173,4 +173,9 @@ void my_plugin_init (void)
 
     on_unknown_sys_command = grbl.on_unknown_sys_command;
     grbl.on_unknown_sys_command = crashclr_command;
+
+#if KEEPOUT_ENABLE
+    extern void keepout_init (void);
+    keepout_init();
+#endif
 }

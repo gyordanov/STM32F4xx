@@ -61,6 +61,8 @@ git apply --include=networking/wiznet/enet.c --include=networking/wiznet/port/w5
 | Tool-change continuation | Lets cycle-start acknowledge/continue a protected M6 flow while preserving physical cycle-start behavior during tool change. |
 | WCS rotation | Corrects XY transforms, G10 L20/G92/reporting behavior, XY rotated arcs, and stored-angle normalization. |
 | Other stability | Adds SPI and USB safeguards, SD-job stream persistence, shared SPI/W5500 timeout/watchdog handling, WebSocket pbuf/MPG fixes, and smoother jerk-controlled G0 rapids. |
+| No-jerk profile | `planner_jerk_profile6`: `G187 P6` = 100% acceleration without S-curve for feed/probe moves (tool-change plunges); P1..P5 unchanged, cleared by `G187 [P1..P5]`, M2/M30 and reset. See `planner_jerk_profile6.md`. |
+| Keep-out zones | `Src/keepout.c` plugin (not a patch file; `-D KEEPOUT_ENABLE=1`): tower/probe-dock zones built from the RapidChange settings `$900`-`$947`, which also hold every `tc.macro` number; `M101 P0/P1` open/close, `M101 P2` tool-change body zones, `$KO` report. See `keepout_plugin.md`. |
 
 ## Hardcoded assumptions
 
