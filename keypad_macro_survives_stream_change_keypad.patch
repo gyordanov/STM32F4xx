@@ -1,0 +1,42 @@
+diff --git a/macros.c b/macros.c
+index 04ba0ff..d310c2a 100644
+--- a/macros.c
++++ b/macros.c
+@@ -159,6 +159,7 @@ static on_macro_execute_ptr on_macro_execute = NULL;
+ static on_macro_return_ptr on_macro_return = NULL;
+ static status_message_ptr status_message = NULL;
+ static driver_reset_ptr driver_reset;
++static on_stream_changed_ptr on_stream_changed;
+ static io_stream_t active_stream;
+ static macro_data_t macro = {};
+ 
+@@ -213,6 +214,19 @@ static void end_macro (void)
+     }
+ }
+ 
++// A stream switch replaces hal.stream.read: keep the running macro as input and return to the
++// new stream when it ends. A file job started by the macro ($F=) owns input, so leave that alone.
++static void stream_changed (void)
++{
++    if(macro.command && hal.stream.read != get_macro_char && hal.stream.file == NULL) {
++        memcpy(&active_stream, &hal.stream, sizeof(io_stream_t));
++        hal.stream.read = get_macro_char;
++    }
++
++    if(on_stream_changed)
++        on_stream_changed();
++}
++
+ // Called on a soft reset so that normal operation can be restored.
+ static void plugin_reset (void)
+ {
+@@ -766,6 +780,9 @@ FLASHMEM void macros_init (void)
+         driver_reset = hal.driver_reset;
+         hal.driver_reset = plugin_reset;
+ 
++        on_stream_changed = grbl.on_stream_changed;
++        grbl.on_stream_changed = stream_changed;
++
+         strcpy(max_length, uitoa(MACRO_LENGTH_MAX));
+         strcat(strcat(strcpy(format, "x("), max_length), ")");
+ 

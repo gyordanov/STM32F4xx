@@ -1,0 +1,67 @@
+diff --git a/fs_stream.c b/fs_stream.c
+index 0b96821..9daa060 100644
+--- a/fs_stream.c
++++ b/fs_stream.c
+@@ -106,6 +106,7 @@ static on_program_completed_ptr on_program_completed;
+ static enqueue_realtime_command_ptr enqueue_realtime_command;
+ static on_report_options_ptr on_report_options;
+ static on_stream_changed_ptr on_stream_changed;
++static bool stream_changed_hooked = false; // Stays chained once another handler chains on top of ours
+ static on_line_number_assigned_ptr on_line_number_assigned = NULL;
+ static stream_read_ptr read_redirected;
+ static status_message_ptr status_message = NULL;
+@@ -114,6 +115,7 @@ static on_vfs_unmount_ptr on_vfs_unmount;
+ 
+ static void onCycleStart (void);
+ static void stream_end_job (bool flush);
++static void stream_changed (void);
+ static void onRealtimeReport (stream_write_ptr stream_write, report_tracking_flags_t report);
+ static status_code_t trap_status_messages (status_code_t status_code);
+ static line_number_t onLineNumberAssigned (line_number_t line_number);
+@@ -313,6 +315,9 @@ FLASHMEM static status_code_t list_files (bool filtered)
+ FLASHMEM static void stream_end_job (bool flush)
+ {
+     CRASH_CRUMB(CrashStep_Fs_EndJob); // DIAG-CRASH-CRUMB
++    // A file macro launched from the job (reset or stop mid tool change) must not return to the closed file.
++    if(file.handle)
++        stream_redirect_detach(file.handle, active_stream.read);
+     file_close();
+ 
+     if(grbl.on_program_completed == onProgramCompleted)
+@@ -328,7 +333,12 @@ FLASHMEM static void stream_end_job (bool flush)
+         on_cycle_start = NULL;
+     }
+ 
+-    grbl.on_stream_changed = on_stream_changed;
++    // grbl/stream_file.c chains on top of us when the first file macro runs inside a job;
++    // unhooking then would drop it from the chain, so stay as a pass-through instead.
++    if(grbl.on_stream_changed == stream_changed) {
++        grbl.on_stream_changed = on_stream_changed;
++        stream_changed_hooked = false;
++    }
+ 
+     CRASH_CRUMB(CrashStep_Fs_EndJobRestore); // DIAG-CRASH-CRUMB
+     memcpy(&hal.stream, &active_stream, offsetof(io_stream_t, report)); // Restore stream pointers,
+@@ -563,7 +573,11 @@ FLASHMEM static void stream_changed (void)
+ 
+         memcpy(&active_stream, &hal.stream, sizeof(io_stream_t));       // save current stream pointers
+ 
+-        if(tc_suspended) // Acked: keep the new stream's own input for jogging, as await_toolchange_ack does.
++        // A file macro launched from the job keeps input (grbl/stream_file.c re-points it after us);
++        // its stack returns to file.handle and read_redirected when it ends.
++        if(stream_redirect_active(file.handle))
++            stream_set_file(file.handle, NULL);
++        else if(tc_suspended) // Acked: keep the new stream's own input for jogging, as await_toolchange_ack does.
+             stream_set_file(file.handle, tc_await_ack ? stream_get_null : NULL);
+         else
+             stream_set_file(file.handle, rerun_armed ? await_cycle_start : read_redirected); // then redirect to read from file instead
+@@ -634,7 +648,8 @@ FLASHMEM status_code_t stream_file (sys_state_t state, char *fname)
+ 
+                 read_redirected = hal.stream.read;
+ 
+-                if(grbl.on_stream_changed != stream_changed) {
++                if(!stream_changed_hooked) {
++                    stream_changed_hooked = true;
+                     on_stream_changed = grbl.on_stream_changed;
+                     grbl.on_stream_changed = stream_changed;
+                 }

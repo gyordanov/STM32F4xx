@@ -1,0 +1,26 @@
+diff --git a/stream_file.c b/stream_file.c
+index 257e1e9..56e2807 100644
+--- a/stream_file.c
++++ b/stream_file.c
+@@ -177,6 +177,12 @@ FLASHMEM bool stream_redirect_active (vfs_file_t *parent)
+     return parent ? is_macro_parent(parent) : rd_streams != NULL;
+ }
+ 
++// Line counter of the file macro being read: the value Ln: reports while it runs.
++FLASHMEM line_number_t stream_redirect_line_number (void)
++{
++    return line_number;
++}
++
+ // For an owner about to close file while macros it launched are still on the stack:
+ // those macros return to read without a file instead of to the closed handle.
+ FLASHMEM void stream_redirect_detach (vfs_file_t *file, stream_read_ptr read)
+diff --git a/stream_file.h b/stream_file.h
+index c6c82f4..4b5dc16 100644
+--- a/stream_file.h
++++ b/stream_file.h
+@@ -29,3 +29,4 @@ void stream_reposition (vfs_file_t *file, size_t pos, line_number_t line_number)
+ vfs_file_t *stream_redirect_read (const char *filename, status_message_ptr status_handler, on_file_end_ptr eof_handler);
+ bool stream_redirect_active (vfs_file_t *parent);
+ void stream_redirect_detach (vfs_file_t *file, stream_read_ptr read);
++line_number_t stream_redirect_line_number (void);

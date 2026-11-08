@@ -11,9 +11,10 @@ order below to clean checkouts of these pins reproduces the working-tree files b
 | Submodule | Pin | Patches (apply order) |
 |---|---|---|
 | root (`Src/`) | driver tree at `origin/master` 7dfaf60 | `spi_timeout`, `usb_serial_txstate_deadlock`, `spi_contention_and_net_watchdog` (`Src/w5x00_ll_driver.c` part) |
-| `grbl/` | `c3a887e` | `planner_jerk_rapids`, `probe_protect_toolchange_suppress_grbl`, `probe_protect_ignore_release_edge_grbl`, `toolchange_cycle_start_ack_grbl`, `wcs_rotation_core_grbl`, `wcs_rotation_storage_normalization` |
+| `grbl/` | `c3a887e` | `planner_jerk_rapids`, `probe_protect_toolchange_suppress_grbl`, `probe_protect_ignore_release_edge_grbl`, `toolchange_cycle_start_ack_grbl`, `wcs_rotation_core_grbl`, `wcs_rotation_storage_normalization`, then (after `planner_jerk_profile6`, `crash_breadcrumbs_grbl`) `stream_file_macro_survives_stream_change_grbl`, `stream_file_macro_line_number_grbl`, `tc_report_tool_state_grbl` |
 | `networking/` | `a9d419e` | `websocket_pbuf_leak`, `websocket_mpg_infinite_loop`, `spi_contention_and_net_watchdog` (`networking/` part) |
-| `sdcard/` | `d0fe753` | `sdcard_job_survives_sender_disconnect`, then (after `crash_breadcrumbs_sdcard`, see below) `sdcard_eof_rewind_null_handle_sdcard`, `sdcard_no_auto_rerun_sdcard` |
+| `sdcard/` | `d0fe753` | `sdcard_job_survives_sender_disconnect`, then (after `crash_breadcrumbs_sdcard`, see below) `sdcard_eof_rewind_null_handle_sdcard`, `sdcard_no_auto_rerun_sdcard`, `sdcard_macro_survives_reconnect_sdcard`, `sdcard_macro_error_safe_stop_sdcard`, `tc_report_tool_state_sdcard` |
+| `keypad/` | `c349330` | `keypad_macro_survives_stream_change_keypad` |
 
 Port notes for this base (2026-10):
 
@@ -66,6 +67,35 @@ git -C sdcard apply --check ../sdcard_no_auto_rerun_sdcard.patch
 git -C sdcard apply ../sdcard_no_auto_rerun_sdcard.patch
 ```
 
+Macro-survives-stream-change fix, in three scopes. The grbl patch is generated on top of every other grbl patch (including `planner_jerk_profile6` and `crash_breadcrumbs_grbl`), the sdcard patch on top of `sdcard_no_auto_rerun_sdcard`; the sdcard patch calls the grbl API, so apply both:
+
+```bash
+git -C grbl apply --check ../stream_file_macro_survives_stream_change_grbl.patch
+git -C grbl apply ../stream_file_macro_survives_stream_change_grbl.patch
+git -C sdcard apply --check ../sdcard_macro_survives_reconnect_sdcard.patch
+git -C sdcard apply ../sdcard_macro_survives_reconnect_sdcard.patch
+git -C keypad apply --check ../keypad_macro_survives_stream_change_keypad.patch
+git -C keypad apply ../keypad_macro_survives_stream_change_keypad.patch
+```
+
+Macro-error safe stop, generated on top of the macro-survives-stream-change patches; the sdcard patch calls the grbl accessor, so apply both:
+
+```bash
+git -C grbl apply --check ../stream_file_macro_line_number_grbl.patch
+git -C grbl apply ../stream_file_macro_line_number_grbl.patch
+git -C sdcard apply --check ../sdcard_macro_error_safe_stop_sdcard.patch
+git -C sdcard apply ../sdcard_macro_error_safe_stop_sdcard.patch
+```
+
+Macro tool change reports `Tool`, generated on top of every patch above; the sdcard patch sets the grbl flag, so apply both:
+
+```bash
+git -C grbl apply --check ../tc_report_tool_state_grbl.patch
+git -C grbl apply ../tc_report_tool_state_grbl.patch
+git -C sdcard apply --check ../tc_report_tool_state_sdcard.patch
+git -C sdcard apply ../tc_report_tool_state_sdcard.patch
+```
+
 `spi_contention_and_net_watchdog.patch` spans the root and `networking/` scopes. From the repository root, check and apply each portion separately:
 
 ```bash
@@ -87,6 +117,9 @@ git apply --include=networking/wiznet/enet.c --include=networking/wiznet/port/w5
 | Crash breadcrumbs | `crash_breadcrumbs_grbl` and `crash_breadcrumbs_sdcard`: diagnostics only, a step word in backup SRAM before each risky step of the M2 / end-of-job path, reported by `$I` with the crash record. See `crash_breadcrumbs.md`. |
 | SD end of file | `sdcard_eof_rewind_null_handle_sdcard`: a file whose last line (`M2`) has no newline no longer HardFaults in `file_rewind()` on a closed handle. EOF defers `file_close()` to the next read so the last line runs with the file open; the rewind branch and `file_rewind()` also skip a NULL handle. |
 | SD rerun | `sdcard_no_auto_rerun_sdcard`: `M2` no longer rewinds the file and arms a rerun for non-WebUI clients; it ends the job like `M30` (`Pgm End`). Only `$FR` arms a rerun (`SD:Pending`, wait for cycle start). A sender (re)connect while a rerun is armed keeps it waiting for cycle start instead of starting the file immediately. A (re)connect during a manual tool change (`M6`, input suspended) keeps the file reader suspended and moves the tool-change ack / cycle-start handler to the new stream, so the job resumes only on the ack. |
+| Macro survives stream change | `stream_file_macro_survives_stream_change_grbl` + `sdcard_macro_survives_reconnect_sdcard` (+ `keypad_macro_survives_stream_change_keypad` for keypad/M-code button macros): a sender reload, WebSocket drop/reconnect or USB fallback no longer abandons a running file macro (`tc.macro`, `P<n>.macro`, named O-call subs). The macro runs to completion, then input returns to the stream active at that moment; inside an SD job the job continues after the macro as without a disconnect. Soft reset / stop still aborts the macro, and a macro launched from an SD job no longer reinstalls the closed SD handle after a reset. |
+| Macro error safe stop | `stream_file_macro_line_number_grbl` + `sdcard_macro_error_safe_stop_sdcard`: when a file macro (`tc.macro`, `ts.macro`, `ps.macro`, `P<n>.macro`) fails with an error, queued motion is decelerated and discarded (no resumable hold), spindle and coolant are switched off with the parser modal state updated (`M5 M9` in `$G`), and the current tool is not changed. The warning names the failing line: `error N in macro P99.macro line L`, `L` being the macro line counter that `Ln:` reports. Inside an SD job the job is still aborted after. Successful macros are unchanged. |
+| Tool-change status | `tc_report_tool_state_grbl` + `tc_report_tool_state_sdcard`: while an M6 is in progress the realtime report shows `Tool` instead of `Idle`/`Run`, for the built-in tool change (`gc_state.tool_change`) and for `tc.macro` (new `sys.tool_change_macro`, set when the macro tool-change hook starts `tc.macro`, cleared when that macro leaves the stack: M99, EOF, error, reset/stop). During a `tc.macro` M6 the `$G` parser state also shows ` M6` and the realtime `|A:` field carries `T`, as for the built-in tool change. Report-only: the state machine, jogging, cycle-start and `0xA3` handling are unchanged, and Hold/Door/Alarm/Jog/Home keep their own text. `ts.macro`, `ps.macro` and plain `G65 P<n>` macros report normally. |
 | No-jerk profile | `planner_jerk_profile6`: `G187 P6` = 100% acceleration without S-curve for feed/probe moves (tool-change plunges); P1..P5 unchanged, cleared by `G187 [P1..P5]`, M2/M30 and reset. See `planner_jerk_profile6.md`. |
 | Keep-out zones | `Src/keepout.c` plugin (not a patch file; `-D KEEPOUT_ENABLE=1`): tower/probe-dock zones built from the RapidChange settings `$900`-`$947`, which also hold every `tc.macro` number; `M101 P0/P1` open/close, `M101 P2` tool-change body zones, `$KO` report. See `keepout_plugin.md`. |
 

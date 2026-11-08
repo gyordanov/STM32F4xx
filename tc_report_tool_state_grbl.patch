@@ -1,0 +1,64 @@
+diff --git a/report.c b/report.c
+index f3fac47..38769c0 100644
+--- a/report.c
++++ b/report.c
+@@ -850,7 +850,7 @@ FLASHMEM void report_gcode_modes (stream_write_ptr stream_write)
+ 
+     stream_write(gc_spindle_get(0)->state.on ? (gc_spindle_get(0)->state.ccw ? " M4" : " M3") : " M5");
+ 
+-    if(gc_state.tool_change)
++    if(gc_state.tool_change || sys.tool_change_macro)
+         stream_write(" M6");
+ 
+     if (gc_state.modal.coolant.value) {
+@@ -1258,7 +1258,10 @@ void report_realtime_status (stream_write_ptr stream_write, status_report_tracki
+ 
+     sys_state_t state = state_get();
+ 
+-    switch (gc_state.tool_change && state == STATE_CYCLE ? STATE_TOOL_CHANGE : state) {
++    // Report-only: a macro tool change runs in Idle/Run, yet a sender polling mid-M6 must not see it as idle.
++    bool tool_change_active = gc_state.tool_change || sys.tool_change_macro;
++
++    switch (tool_change_active && (state == STATE_IDLE || state == STATE_CYCLE) ? STATE_TOOL_CHANGE : state) {
+ 
+         case STATE_IDLE:
+             stream_write("Idle");
+@@ -1481,7 +1484,7 @@ void report_realtime_status (stream_write_ptr stream_write, status_report_tracki
+     } else
+         report->flags.wco = Off;
+ 
+-    if(report->flags.value || gc_state.tool_change) {
++    if(report->flags.value || tool_change_active) {
+ 
+         if(report->flags.wco) {
+             if(settings.status_report.machine_position) {
+@@ -1507,7 +1510,7 @@ void report_realtime_status (stream_write_ptr stream_write, status_report_tracki
+             stream_write(appendbuf(2, ",", uitoa((uint32_t)spindle_0->param->override_pct)));
+         }
+ 
+-        if(report->flags.spindle || report->flags.coolant || report->flags.tool || gc_state.tool_change) {
++        if(report->flags.spindle || report->flags.coolant || report->flags.tool || tool_change_active) {
+ 
+             coolant_state_t cl_state = hal.coolant.get_state();
+ 
+@@ -1530,7 +1533,7 @@ void report_realtime_status (stream_write_ptr stream_write, status_report_tracki
+             if (cl_state.mist)
+                 *append++ = 'M';
+ 
+-            if(gc_state.tool_change && !report->flags.tool)
++            if(tool_change_active && !report->flags.tool)
+                 *append++ = 'T';
+ 
+             *append = '\0';
+diff --git a/system.h b/system.h
+index a1ac806..27a388c 100644
+--- a/system.h
++++ b/system.h
+@@ -262,6 +262,7 @@ typedef struct system {
+     volatile rt_exec_t rt_exec_state;       //!< Realtime executor bitflag variable for state management. See EXEC bitmasks.
+     volatile uint_fast16_t rt_exec_alarm;   //!< Realtime executor bitflag variable for setting various alarms.
+     int32_t var5399;                        //!< Last result from M66 - wait on input.
++    bool tool_change_macro;                 //!< Set while a plugin macro performs M6 (e.g. tc.macro). Status report only, the state machine ignores it.
+ #ifdef PID_LOG
+     pid_data_t pid_log;
+ #endif

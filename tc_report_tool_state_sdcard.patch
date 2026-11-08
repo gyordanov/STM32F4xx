@@ -1,0 +1,37 @@
+diff --git a/macros.c b/macros.c
+index 8f48ac2..aabe84a 100644
+--- a/macros.c
++++ b/macros.c
+@@ -55,6 +55,7 @@ static on_report_options_ptr on_report_options;
+ static on_macro_execute_ptr on_macro_execute;
+ static on_macro_return_ptr on_macro_return = NULL;
+ static driver_reset_ptr driver_reset;
++static int_fast16_t tc_macro_idx = -1; // Stack entry of the tc.macro running an M6, -1 when none
+ 
+ #if NGC_EXPRESSIONS_ENABLE
+ static on_vfs_mount_ptr on_vfs_mount;
+@@ -92,6 +93,12 @@ FLASHMEM static bool end_macro (bool failed)
+             macro[stack_idx].file = NULL;
+         }
+         stack_idx--;
++
++        // Every exit (M99, EOF, error, reset/stop unwind) pops through here.
++        if(stack_idx < tc_macro_idx) {
++            tc_macro_idx = -1;
++            sys.tool_change_macro = Off;
++        }
+     }
+ 
+     if(stack_idx == -1) {
+@@ -280,6 +287,11 @@ FLASHMEM static status_code_t macro_tool_change (parser_state_t *parser_state)
+ 
+     status_code_t status = macro_start(strcat(strcpy(filename, tc_path), "tc.macro"), 99, 1, false);
+ 
++    if(status == Status_Handled && tc_macro_idx == -1) {
++        tc_macro_idx = stack_idx;
++        sys.tool_change_macro = On;
++    }
++
+     return status == Status_Handled ? Status_Unhandled : status;
+ }
+ 

@@ -1,0 +1,104 @@
+diff --git a/stream_file.c b/stream_file.c
+index 209bfe5..257e1e9 100644
+--- a/stream_file.c
++++ b/stream_file.c
+@@ -39,6 +39,8 @@ static status_message_ptr status_message;
+ static on_file_end_ptr on_file_end;
+ static on_report_handlers_init_ptr on_report_handlers_init;
+ static on_line_number_assigned_ptr on_line_number_assigned = NULL;
++static on_stream_changed_ptr on_stream_changed = NULL;
++static bool orphaned = false; // Parent file closed under the macros: they only wait for reset/stop to unwind them
+ 
+ // File stream input function.
+ // Reads character by character from a file and returns them when
+@@ -136,6 +138,61 @@ FLASHMEM static void onReportHandlersInit (void)
+     grbl.report.status_message = trap_status_messages;
+ }
+ 
++FLASHMEM static bool is_macro_parent (vfs_file_t *file)
++{
++    rd_stream_t *stream = rd_streams;
++
++    while(stream && stream->file != file)
++        stream = stream->next;
++
++    return stream != NULL;
++}
++
++// Keeps a running file macro (e.g. tc.macro mid tool change) as input across a stream switch.
++// The rest of the chain runs first so it sees the switched stream, not the macro file;
++// a parent SD job rebinds itself there without taking input back.
++FLASHMEM static void onStreamChanged (void)
++{
++    if(on_stream_changed)
++        on_stream_changed();
++
++    // Any other file now bound is a job started from inside a macro ($F=), which owns input.
++    if(rd_streams && !orphaned && (hal.stream.file == NULL || is_macro_parent(hal.stream.file))) {
++
++        rd_stream_t *top = rd_streams;
++
++        while(top->next && (top = top->next));
++
++        // A macro launched from a stream (sender, MDI) returns to the stream now active, not the dead one.
++        if(rd_streams->file == NULL)
++            rd_streams->read = hal.stream.read;
++
++        stream_set_file(top->file_new, stream_read_file);
++    }
++}
++
++// Returns true while a file macro is on the redirect stack; with parent set, only one launched from parent.
++FLASHMEM bool stream_redirect_active (vfs_file_t *parent)
++{
++    return parent ? is_macro_parent(parent) : rd_streams != NULL;
++}
++
++// For an owner about to close file while macros it launched are still on the stack:
++// those macros return to read without a file instead of to the closed handle.
++FLASHMEM void stream_redirect_detach (vfs_file_t *file, stream_read_ptr read)
++{
++    rd_stream_t *stream = rd_streams;
++
++    while(stream) {
++        if(stream->file == file) {
++            stream->file = NULL;
++            stream->read = read;
++            orphaned = true;
++        }
++        stream = stream->next;
++    }
++}
++
+ FLASHMEM vfs_file_t *stream_redirect_read (const char *filename, status_message_ptr status_handler, on_file_end_ptr eof_handler)
+ {
+     static bool error_handler_ok = false;
+@@ -181,6 +238,9 @@ FLASHMEM vfs_file_t *stream_redirect_read (const char *filename, status_message_
+ 
+         on_line_number_assigned = grbl.on_line_number_assigned;
+         grbl.on_line_number_assigned = onLineNumberAssigned;
++
++        on_stream_changed = grbl.on_stream_changed;
++        grbl.on_stream_changed = onStreamChanged;
+     }
+ 
+     return file;
+@@ -209,6 +269,8 @@ FLASHMEM void stream_redirect_close (vfs_file_t *file)
+             else
+                 prev_stream->next = stream->next;
+             free(stream);
++            if(rd_streams == NULL)
++                orphaned = false;
+             break;
+         }
+         prev_stream = stream;
+diff --git a/stream_file.h b/stream_file.h
+index 9f1da82..c6c82f4 100644
+--- a/stream_file.h
++++ b/stream_file.h
+@@ -27,3 +27,5 @@
+ void stream_redirect_close (vfs_file_t *file);
+ void stream_reposition (vfs_file_t *file, size_t pos, line_number_t line_number);
+ vfs_file_t *stream_redirect_read (const char *filename, status_message_ptr status_handler, on_file_end_ptr eof_handler);
++bool stream_redirect_active (vfs_file_t *parent);
++void stream_redirect_detach (vfs_file_t *file, stream_read_ptr read);

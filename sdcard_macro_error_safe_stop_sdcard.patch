@@ -1,0 +1,75 @@
+diff --git a/macros.c b/macros.c
+index 4de0373..8f48ac2 100644
+--- a/macros.c
++++ b/macros.c
+@@ -28,6 +28,7 @@
+ 
+ #include "grbl/hal.h"
+ #include "grbl/state_machine.h"
++#include "grbl/planner.h"
+ #include "grbl/tool_change.h"
+ #include "grbl/ngc_flowctrl.h"
+ #include "grbl/stream_file.h"
+@@ -110,13 +111,48 @@ FLASHMEM static void plugin_reset (void)
+     driver_reset();
+ }
+ 
++// Leaves the machine safe after a failed macro, e.g. tc.macro with the spindle on mid tool change.
++// Queued motion is decelerated and discarded like EXEC_STOP does, not just held, so a cycle start
++// cannot resume it; the parser state (last error, tool, offsets) is left alone, unlike EXEC_STOP.
++FLASHMEM static void macro_failed_stop (void)
++{
++    sys_state_t state = state_get();
++
++    if((state & (STATE_CYCLE|STATE_HOLD)) || (state == STATE_IDLE && plan_get_current_block())) {
++
++        if(st_is_stepping()) {
++            state_update(EXEC_MOTION_CANCEL_FAST);
++            do {
++                st_prep_buffer();
++                task_execute(false);
++            } while(st_is_stepping());
++        }
++
++        sys.flags.feed_hold_pending = Off;
++        plan_reset();
++        st_reset();
++        sync_position();
++        state_set(STATE_IDLE);
++    }
++
++    gc_spindle_off();
++    gc_coolant((coolant_state_t){0});
++}
++
++FLASHMEM static void report_macro_error (status_code_t status_code)
++{
++    char msg[60];
++
++    sprintf(msg, "error %d in macro P%d.macro line %lu", (uint8_t)status_code, macro[stack_idx].id, (unsigned long)stream_redirect_line_number());
++    report_message(msg, Message_Warning);
++}
++
+ FLASHMEM static status_code_t onG65MacroError (status_code_t status_code)
+ {
+     if(stack_idx >= 0) {
+ 
+-        char msg[40];
+-        sprintf(msg, "error %d in macro P%d.macro", (uint8_t)status_code, macro[stack_idx].id);
+-        report_message(msg, Message_Warning);
++        report_macro_error(status_code);
++        macro_failed_stop();
+ 
+         end_macro(true);
+         grbl.report.status_message(status_code);
+@@ -132,6 +168,10 @@ FLASHMEM static status_code_t onG65MacroEOF (vfs_file_t *file, status_code_t sta
+             if(end_macro(false))
+                 grbl.report.status_message(status);
+         } else {
++            if(!(status == Status_Handled || status == Status_Unhandled)) {
++                report_macro_error(status);
++                macro_failed_stop();
++            }
+             while(stack_idx >= 0)
+                 end_macro(true);
+         }
