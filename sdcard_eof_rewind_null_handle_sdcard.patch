@@ -1,0 +1,73 @@
+diff --git a/fs_stream.c b/fs_stream.c
+index 1255b77..cfd1963 100644
+--- a/fs_stream.c
++++ b/fs_stream.c
+@@ -83,6 +83,7 @@ typedef struct
+     line_number_t line_number;
+     uint8_t eol;
+     bool scan_subs;
++    bool close_pending; // EOF seen: close on the next read so an unterminated last line (M2) runs with the file open
+ } file_t;
+ 
+ static file_t file = {
+@@ -241,6 +242,7 @@ FLASHMEM static void file_close (void)
+             stream_set_file(NULL, NULL);
+         file.handle = NULL;
+     }
++    file.close_pending = false;
+ }
+ 
+ FLASHMEM static bool file_open (char *filename)
+@@ -258,7 +260,7 @@ FLASHMEM static bool file_open (char *filename)
+         file.size = st.st_size;
+         file.pos = file.eol = 0;
+         file.line_number = 1;
+-        file.scan_subs = false;
++        file.scan_subs = file.close_pending = false;
+         char *leafname = strrchr(filename, '/');
+         strncpy(file.name, leafname ? leafname + 1 : filename, sizeof(file.name));
+         file.name[sizeof(file.name) - 1] = '\0';
+@@ -269,9 +271,13 @@ FLASHMEM static bool file_open (char *filename)
+ 
+ FLASHMEM static void file_rewind (void)
+ {
++    if(file.handle == NULL)
++        return;
++
+     vfs_seek(file.handle, 0);
+     file.pos = file.eol = 0;
+     file.line_number = 1;
++    file.close_pending = false;
+ }
+ 
+ static int16_t file_read (void)
+@@ -353,7 +359,10 @@ static int32_t stream_read (void)
+     if(file.eol)
+         file.line_number++;
+ 
+-    if(file.handle) {
++    if(file.close_pending)
++        file_close();
++
++    else if(file.handle) {
+ 
+         if(state == STATE_IDLE || (state & (STATE_CYCLE|STATE_HOLD|STATE_CHECK_MODE|STATE_TOOL_CHANGE)))
+             c = file_read();
+@@ -365,7 +374,7 @@ static int32_t stream_read (void)
+                 file_rewind();
+                 state_set(STATE_IDLE);
+             } else
+-                file_close();
++                file.close_pending = true;
+ 
+             if(file.eol == 0) // Return newline if line was incorrectly terminated
+                 c = ASCII_LF;
+@@ -457,7 +466,7 @@ FLASHMEM static void onProgramCompleted (program_flow_t program_flow, bool check
+ #else
+         frewind = frewind || program_flow == ProgramFlow_CompletedM2;
+ #endif
+-        if((frewind && !hal.stream.state.webui_connected) || program_flow == ProgramFlow_Return) {
++        if(file.handle && ((frewind && !hal.stream.state.webui_connected) || program_flow == ProgramFlow_Return)) {
+             CRASH_CRUMB(CrashStep_Fs_Rewind); // DIAG-CRASH-CRUMB
+             file_rewind();
+             if(program_flow != ProgramFlow_Return) {

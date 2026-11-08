@@ -1,0 +1,74 @@
+diff --git a/fs_stream.c b/fs_stream.c
+index cfd1963..0b96821 100644
+--- a/fs_stream.c
++++ b/fs_stream.c
+@@ -97,6 +97,7 @@ static struct {
+ } fs = {};
+ 
+ static bool frewind = false;
++static bool tc_suspended = false; // Survives a stream change, which replaces hal.stream.read
+ static io_stream_t active_stream;
+ static driver_reset_ptr driver_reset = NULL;
+ static on_realtime_report_ptr on_realtime_report;
+@@ -344,7 +345,7 @@ FLASHMEM static void stream_end_job (bool flush)
+     if(flush)                                                           // Flush input buffer?
+         hal.stream.reset_read_buffer();                                 // Yes, do it.
+ 
+-    frewind = false;
++    frewind = tc_suspended = false;
+ 
+     CRASH_CRUMB(CrashStep_Fs_EndJobStreamChanged); // DIAG-CRASH-CRUMB
+     if(grbl.on_stream_changed)
+@@ -463,9 +464,8 @@ FLASHMEM static void onProgramCompleted (program_flow_t program_flow, bool check
+     } else if(!hal.stream.state.m98_macro_prescan) {
+ #if !WEBUI_ENABLE // TODO: somehow add run time check?
+         frewind = false; // Not (yet?) supported.
+-#else
+-        frewind = frewind || program_flow == ProgramFlow_CompletedM2;
+ #endif
++        // Only an explicit $FR arms a rerun; M2 ends the job like M30 so no rewound file is left armed.
+         if(file.handle && ((frewind && !hal.stream.state.webui_connected) || program_flow == ProgramFlow_Return)) {
+             CRASH_CRUMB(CrashStep_Fs_Rewind); // DIAG-CRASH-CRUMB
+             file_rewind();
+@@ -501,6 +501,8 @@ ISR_CODE static bool ISR_FUNC(await_toolchange_ack)(uint8_t c)
+ 
+ FLASHMEM static bool stream_suspend (bool suspend)
+ {
++    tc_suspended = suspend;
++
+     if(suspend) {
+         hal.stream.read = stream_get_null;                              // Set read function to return empty,
+         active_stream.reset_read_buffer();                              // flush input buffer,
+@@ -552,16 +554,28 @@ FLASHMEM static void stream_changed (void)
+ 
+         // Keep SD jobs running if the sender disconnects. Rebind to the
+         // current stream for realtime commands while file input remains active.
+-        active_stream.set_enqueue_rt_handler(enqueue_realtime_command); // Restore previous real time handler,
++        // hal.stream.read now belongs to the new stream, so the hook tells an armed rerun apart.
++        bool rerun_armed = grbl.on_cycle_start == onCycleStart;
++
++        // In a tool change the old stream holds await_toolchange_ack until acked, then the tool change cycle start trap.
++        enqueue_realtime_command_ptr tc_rt_handler = active_stream.set_enqueue_rt_handler(enqueue_realtime_command); // Restore previous real time handler,
++        bool tc_await_ack = tc_suspended && (tc_rt_handler == await_toolchange_ack || tc_rt_handler == NULL);
++
+         memcpy(&active_stream, &hal.stream, sizeof(io_stream_t));       // save current stream pointers
+-        stream_set_file(file.handle, read_redirected);                  // then redirect to read from file instead
+ 
+-        if(hal.stream.suspend_read)                                     // If active stream support tool change suspend
++        if(tc_suspended) // Acked: keep the new stream's own input for jogging, as await_toolchange_ack does.
++            stream_set_file(file.handle, tc_await_ack ? stream_get_null : NULL);
++        else
++            stream_set_file(file.handle, rerun_armed ? await_cycle_start : read_redirected); // then redirect to read from file instead
++
++        if(hal.stream.suspend_read || tc_suspended)                     // If active stream support tool change suspend
+             hal.stream.suspend_read = stream_suspend;                   // then we do as well
+         else                                                            //
+             hal.stream.suspend_read = NULL;                             // else not
+ 
+-        if(hal.stream.type == StreamType_WebSocket)                                             // If WebSocket is active
++        if(tc_suspended)
++            enqueue_realtime_command = hal.stream.set_enqueue_rt_handler(tc_await_ack ? await_toolchange_ack : tc_rt_handler);
++        else if(hal.stream.type == StreamType_WebSocket)                                        // If WebSocket is active
+             enqueue_realtime_command = hal.stream.set_enqueue_rt_handler(drop_input_stream);    // restore normal operation
+         else                                                                                    // else
+             enqueue_realtime_command = hal.stream.set_enqueue_rt_handler(check_input_stream);   // check for stream takeover

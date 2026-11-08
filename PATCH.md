@@ -13,7 +13,7 @@ order below to clean checkouts of these pins reproduces the working-tree files b
 | root (`Src/`) | driver tree at `origin/master` 7dfaf60 | `spi_timeout`, `usb_serial_txstate_deadlock`, `spi_contention_and_net_watchdog` (`Src/w5x00_ll_driver.c` part) |
 | `grbl/` | `c3a887e` | `planner_jerk_rapids`, `probe_protect_toolchange_suppress_grbl`, `probe_protect_ignore_release_edge_grbl`, `toolchange_cycle_start_ack_grbl`, `wcs_rotation_core_grbl`, `wcs_rotation_storage_normalization` |
 | `networking/` | `a9d419e` | `websocket_pbuf_leak`, `websocket_mpg_infinite_loop`, `spi_contention_and_net_watchdog` (`networking/` part) |
-| `sdcard/` | `d0fe753` | `sdcard_job_survives_sender_disconnect` |
+| `sdcard/` | `d0fe753` | `sdcard_job_survives_sender_disconnect`, then (after `crash_breadcrumbs_sdcard`, see below) `sdcard_eof_rewind_null_handle_sdcard`, `sdcard_no_auto_rerun_sdcard` |
 
 Port notes for this base (2026-10):
 
@@ -52,6 +52,20 @@ git -C sdcard apply --check ../crash_breadcrumbs_sdcard.patch
 git -C sdcard apply ../crash_breadcrumbs_sdcard.patch
 ```
 
+SD end-of-file fix, generated on top of `crash_breadcrumbs_sdcard` (its context includes a crumb line), so apply it last in `sdcard/`:
+
+```bash
+git -C sdcard apply --check ../sdcard_eof_rewind_null_handle_sdcard.patch
+git -C sdcard apply ../sdcard_eof_rewind_null_handle_sdcard.patch
+```
+
+SD no-auto-rerun fix, generated on top of `sdcard_eof_rewind_null_handle_sdcard`, so apply it after that one:
+
+```bash
+git -C sdcard apply --check ../sdcard_no_auto_rerun_sdcard.patch
+git -C sdcard apply ../sdcard_no_auto_rerun_sdcard.patch
+```
+
 `spi_contention_and_net_watchdog.patch` spans the root and `networking/` scopes. From the repository root, check and apply each portion separately:
 
 ```bash
@@ -71,6 +85,8 @@ git apply --include=networking/wiznet/enet.c --include=networking/wiznet/port/w5
 | WCS rotation | Corrects XY transforms, G10 L20/G92/reporting behavior, XY rotated arcs, and stored-angle normalization. |
 | Other stability | Adds SPI and USB safeguards, SD-job stream persistence, shared SPI/W5500 timeout/watchdog handling, WebSocket pbuf/MPG fixes, and smoother jerk-controlled G0 rapids. |
 | Crash breadcrumbs | `crash_breadcrumbs_grbl` and `crash_breadcrumbs_sdcard`: diagnostics only, a step word in backup SRAM before each risky step of the M2 / end-of-job path, reported by `$I` with the crash record. See `crash_breadcrumbs.md`. |
+| SD end of file | `sdcard_eof_rewind_null_handle_sdcard`: a file whose last line (`M2`) has no newline no longer HardFaults in `file_rewind()` on a closed handle. EOF defers `file_close()` to the next read so the last line runs with the file open; the rewind branch and `file_rewind()` also skip a NULL handle. |
+| SD rerun | `sdcard_no_auto_rerun_sdcard`: `M2` no longer rewinds the file and arms a rerun for non-WebUI clients; it ends the job like `M30` (`Pgm End`). Only `$FR` arms a rerun (`SD:Pending`, wait for cycle start). A sender (re)connect while a rerun is armed keeps it waiting for cycle start instead of starting the file immediately. A (re)connect during a manual tool change (`M6`, input suspended) keeps the file reader suspended and moves the tool-change ack / cycle-start handler to the new stream, so the job resumes only on the ack. |
 | No-jerk profile | `planner_jerk_profile6`: `G187 P6` = 100% acceleration without S-curve for feed/probe moves (tool-change plunges); P1..P5 unchanged, cleared by `G187 [P1..P5]`, M2/M30 and reset. See `planner_jerk_profile6.md`. |
 | Keep-out zones | `Src/keepout.c` plugin (not a patch file; `-D KEEPOUT_ENABLE=1`): tower/probe-dock zones built from the RapidChange settings `$900`-`$947`, which also hold every `tc.macro` number; `M101 P0/P1` open/close, `M101 P2` tool-change body zones, `$KO` report. See `keepout_plugin.md`. |
 
