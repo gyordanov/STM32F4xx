@@ -2654,11 +2654,9 @@ static bool get_rtc_time (struct tm *time)
 static uint32_t get_free_mem (void)
 {
     extern uint8_t _end; /* Symbol defined in the linker script */
-    extern uint8_t _estack; /* Symbol defined in the linker script */
-    extern uint32_t _Min_Stack_Size; /* Symbol defined in the linker script */
-    const uint32_t stack_limit = (uint32_t)&_estack - (uint32_t)&_Min_Stack_Size;
+    extern char *sysmem_heap_limit (void); /* sysmem.c, the bound _sbrk enforces */
 
-    return stack_limit - (uint32_t)&_end - mallinfo().uordblks;
+    return (uint32_t)sysmem_heap_limit() - (uint32_t)&_end - mallinfo().uordblks;
 }
 
 #if USB_SERIAL_CDC

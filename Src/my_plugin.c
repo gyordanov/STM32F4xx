@@ -18,6 +18,8 @@
 
 // From spi.c — SPI timeout diagnostic counter
 extern volatile uint32_t spi_timeout_count;
+// From sysmem.c
+extern void sysmem_usage (uint32_t *heap, uint32_t *stack, uint32_t *gap);
 
 static const char *fault_names[] = { "?", "HardFault", "MemManage", "BusFault", "UsageFault" };
 
@@ -136,6 +138,16 @@ static void report_options (bool newopt)
         hal.stream.write("m ");
         hal.stream.write(uitoa(s));
         hal.stream.write("s]" ASCII_EOL);
+
+        uint32_t heap, stack, gap;
+        sysmem_usage(&heap, &stack, &gap);
+        hal.stream.write("[MEM:heap=");
+        hal.stream.write(uitoa(heap));
+        hal.stream.write(" stack=");
+        hal.stream.write(uitoa(stack));
+        hal.stream.write(" gap=");
+        hal.stream.write(uitoa(gap));
+        hal.stream.write("]" ASCII_EOL);
 
         // Report last reset cause + last crash from backup SRAM
         volatile uint32_t *log = CRASH_LOG_BASE;

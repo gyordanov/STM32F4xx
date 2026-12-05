@@ -56,6 +56,10 @@ int main (void)
         DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
     }
 
+    // Before grbl_enter() so the init call chain already counts towards the stack low-water mark.
+    extern void sysmem_paint_unused (void);
+    sysmem_paint_unused();
+
     grbl_enter();
 }
 

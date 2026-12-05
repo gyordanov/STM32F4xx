@@ -23,13 +23,77 @@
 
 /* Includes */
 #include <errno.h>
+#include <stdint.h>
 #include <stdio.h>
+
+/* The stack pointer at allocation time says nothing about how deep the stack
+   goes later, so the heap never claims this much below _estack. */
+#define STACK_RESERVE 4096
+#define STACK_PAINT 0xA55AA55AU
+/* Room below the painter's own stack pointer for the memset it may compile to. */
+#define STACK_PAINT_MARGIN 64
 
 /* Variables */
 extern int errno;
 register char * stack_ptr asm("sp");
+extern char end asm("end");
+extern char _estack;
+
+static char *heap_end;
+static uint32_t *paint_top;
 
 /* Functions */
+
+/**
+ sysmem_heap_limit
+ Highest address the heap may reach; get_free_mem() reports against the same bound
+**/
+char *sysmem_heap_limit (void)
+{
+	return &_estack - STACK_RESERVE;
+}
+
+static char *heap_top (void)
+{
+	return heap_end ? heap_end : &end;
+}
+
+static uint32_t *heap_top_word (void)
+{
+	return (uint32_t *)(((uint32_t)heap_top() + 3U) & ~3U);
+}
+
+/**
+ sysmem_paint_unused
+ Call once at start-up, before any deep call chain. Writing below SP is safe:
+ interrupt frames there are dead whenever foreground code runs.
+**/
+void sysmem_paint_unused (void)
+{
+	uint32_t *p = heap_top_word();
+
+	paint_top = (uint32_t *)(((uint32_t)stack_ptr - STACK_PAINT_MARGIN) & ~3U);
+	while (p < paint_top)
+		*p++ = STACK_PAINT;
+}
+
+/**
+ sysmem_usage
+ Heap bytes above _end, deepest stack use and the untouched gap between them.
+ Scans up to the whole gap, so foreground only.
+**/
+void sysmem_usage (uint32_t *heap, uint32_t *stack, uint32_t *gap)
+{
+	volatile uint32_t *p = heap_top_word();
+	uint32_t *top = paint_top < (uint32_t *)stack_ptr ? paint_top : (uint32_t *)stack_ptr;
+
+	while (p < top && *p == STACK_PAINT)
+		p++;
+
+	*heap = (uint32_t)(heap_top() - &end);
+	*stack = (uint32_t)&_estack - (uint32_t)p;
+	*gap = (uint32_t)p > (uint32_t)heap_top() ? (uint32_t)p - (uint32_t)heap_top() : 0;
+}
 
 /**
  _sbrk
@@ -37,15 +101,13 @@ register char * stack_ptr asm("sp");
 **/
 void *_sbrk(int incr)
 {
-	extern char end asm("end");
-	static char *heap_end;
 	char *prev_heap_end;
 
 	if (heap_end == 0)
 		heap_end = &end;
 
 	prev_heap_end = heap_end;
-	if (heap_end + incr > stack_ptr)
+	if (heap_end + incr > sysmem_heap_limit() || heap_end + incr > stack_ptr)
 	{
 		errno = ENOMEM;
 		return (void *)-1;

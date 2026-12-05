@@ -1,0 +1,30 @@
+diff --git a/fs_stream.c b/fs_stream.c
+index 9daa060..5ad855e 100644
+--- a/fs_stream.c
++++ b/fs_stream.c
+@@ -107,6 +107,7 @@ static enqueue_realtime_command_ptr enqueue_realtime_command;
+ static on_report_options_ptr on_report_options;
+ static on_stream_changed_ptr on_stream_changed;
+ static bool stream_changed_hooked = false; // Stays chained once another handler chains on top of ours
++static bool line_number_hooked = false; // NULL is also a valid saved handler, so it cannot mark "hooked"
+ static on_line_number_assigned_ptr on_line_number_assigned = NULL;
+ static stream_read_ptr read_redirected;
+ static status_message_ptr status_message = NULL;
+@@ -326,6 +327,7 @@ FLASHMEM static void stream_end_job (bool flush)
+     if(grbl.on_line_number_assigned == onLineNumberAssigned) {
+         grbl.on_line_number_assigned = on_line_number_assigned;
+         on_line_number_assigned = NULL;
++        line_number_hooked = false;
+     }
+ 
+     if(grbl.on_cycle_start == onCycleStart) {
+@@ -633,7 +635,8 @@ FLASHMEM status_code_t stream_file (sys_state_t state, char *fname)
+                 on_program_completed = grbl.on_program_completed;
+                 grbl.on_program_completed = onProgramCompleted;
+ 
+-                if(on_line_number_assigned == NULL) {
++                if(!line_number_hooked) {
++                    line_number_hooked = true;
+                     on_line_number_assigned = grbl.on_line_number_assigned;
+                     grbl.on_line_number_assigned = onLineNumberAssigned;
+                 }

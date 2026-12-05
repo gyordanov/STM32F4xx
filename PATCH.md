@@ -11,9 +11,9 @@ order below to clean checkouts of these pins reproduces the working-tree files b
 | Submodule | Pin | Patches (apply order) |
 |---|---|---|
 | root (`Src/`) | driver tree at `origin/master` 7dfaf60 | `spi_timeout`, `usb_serial_txstate_deadlock`, `spi_contention_and_net_watchdog` (`Src/w5x00_ll_driver.c` part) |
-| `grbl/` | `c3a887e` | `planner_jerk_rapids`, `probe_protect_toolchange_suppress_grbl`, `probe_protect_ignore_release_edge_grbl`, `toolchange_cycle_start_ack_grbl`, `wcs_rotation_core_grbl`, `wcs_rotation_storage_normalization`, then (after `planner_jerk_profile6`, `crash_breadcrumbs_grbl`) `stream_file_macro_survives_stream_change_grbl`, `stream_file_macro_line_number_grbl`, `tc_report_tool_state_grbl` |
+| `grbl/` | `c3a887e` | `planner_jerk_rapids`, `probe_protect_toolchange_suppress_grbl`, `probe_protect_ignore_release_edge_grbl`, `toolchange_cycle_start_ack_grbl`, `wcs_rotation_core_grbl`, `wcs_rotation_storage_normalization`, then (after `planner_jerk_profile6`, `crash_breadcrumbs_grbl`) `stream_file_macro_survives_stream_change_grbl`, `stream_file_macro_line_number_grbl`, `tc_report_tool_state_grbl`, `fs_ram_reset_dangling_list_grbl` |
 | `networking/` | `a9d419e` | `websocket_pbuf_leak`, `websocket_mpg_infinite_loop`, `spi_contention_and_net_watchdog` (`networking/` part) |
-| `sdcard/` | `d0fe753` | `sdcard_job_survives_sender_disconnect`, then (after `crash_breadcrumbs_sdcard`, see below) `sdcard_eof_rewind_null_handle_sdcard`, `sdcard_no_auto_rerun_sdcard`, `sdcard_macro_survives_reconnect_sdcard`, `sdcard_macro_error_safe_stop_sdcard`, `tc_report_tool_state_sdcard` |
+| `sdcard/` | `d0fe753` | `sdcard_job_survives_sender_disconnect`, then (after `crash_breadcrumbs_sdcard`, see below) `sdcard_eof_rewind_null_handle_sdcard`, `sdcard_no_auto_rerun_sdcard`, `sdcard_macro_survives_reconnect_sdcard`, `sdcard_macro_error_safe_stop_sdcard`, `tc_report_tool_state_sdcard`, `sdcard_line_number_hook_once_sdcard` |
 | `keypad/` | `c349330` | `keypad_macro_survives_stream_change_keypad` |
 
 Port notes for this base (2026-10):
@@ -96,6 +96,20 @@ git -C sdcard apply --check ../tc_report_tool_state_sdcard.patch
 git -C sdcard apply ../tc_report_tool_state_sdcard.patch
 ```
 
+RAM file system reset fix, ported from upstream grblHAL core `62f25d4` (`fs_ram.c` hunk only); generated on top of every grbl patch above, though `fs_ram.c` carries no other local patch:
+
+```bash
+git -C grbl apply --check ../fs_ram_reset_dangling_list_grbl.patch
+git -C grbl apply ../fs_ram_reset_dangling_list_grbl.patch
+```
+
+SD line-number hook fix, generated on top of every sdcard patch above, so apply it last in `sdcard/`:
+
+```bash
+git -C sdcard apply --check ../sdcard_line_number_hook_once_sdcard.patch
+git -C sdcard apply ../sdcard_line_number_hook_once_sdcard.patch
+```
+
 `spi_contention_and_net_watchdog.patch` spans the root and `networking/` scopes. From the repository root, check and apply each portion separately:
 
 ```bash
@@ -122,6 +136,9 @@ git apply --include=networking/wiznet/enet.c --include=networking/wiznet/port/w5
 | Tool-change status | `tc_report_tool_state_grbl` + `tc_report_tool_state_sdcard`: while an M6 is in progress the realtime report shows `Tool` instead of `Idle`/`Run`, for the built-in tool change (`gc_state.tool_change`) and for `tc.macro` (new `sys.tool_change_macro`, set when the macro tool-change hook starts `tc.macro`, cleared when that macro leaves the stack: M99, EOF, error, reset/stop). During a `tc.macro` M6 the `$G` parser state also shows ` M6` and the realtime `|A:` field carries `T`, as for the built-in tool change. Report-only: the state machine, jogging, cycle-start and `0xA3` handling are unchanged, and Hold/Door/Alarm/Jog/Home keep their own text. `ts.macro`, `ps.macro` and plain `G65 P<n>` macros report normally. |
 | No-jerk profile | `planner_jerk_profile6`: `G187 P6` = 100% acceleration without S-curve for feed/probe moves (tool-change plunges); P1..P5 unchanged, cleared by `G187 [P1..P5]`, M2/M30 and reset. See `planner_jerk_profile6.md`. |
 | Keep-out zones | `Src/keepout.c` plugin (not a patch file; `-D KEEPOUT_ENABLE=1`): tower/probe-dock zones built from the RapidChange settings `$900`-`$947`, which also hold every `tc.macro` number; `M101 P0/P1` open/close, `M101 P2` tool-change body zones, `$KO` report. See `keepout_plugin.md`. |
+| RAM file system reset | `fs_ram_reset_dangling_list_grbl`: `fs_reset()` clears the RAM file list head after freeing every file, so the next use and the next reset no longer touch freed memory (upstream `62f25d4`). |
+| SD second job | `sdcard_line_number_hook_once_sdcard`: a second `$F=` in the same boot no longer hangs when the first file macro of the boot (`tc.macro`, `G65 P<n>`, O-call) ran inside an SD job. `stream_file()` tracked its `on_line_number_assigned` hook by a NULL saved pointer, which is also the legitimate saved value; once `grbl/stream_file.c` had chained on top, the next job installed the SD handler a second time and the chain became a cycle (endless loop on the first line-number call). A `line_number_hooked` flag now marks the hook, as `stream_changed_hooked` does for `on_stream_changed`: the SD handler stays chained as a pass-through and is installed only once. |
+| Heap/stack bound | `Src/sysmem.c`, `Src/driver.c`, `Src/my_plugin.c`, `Src/main.c` (not a patch file): `_sbrk` never grows the heap past `_estack` - 4096 (`STACK_RESERVE`), besides the old current-SP check; `[FREE MEMORY:]` counts against that bound. `main()` paints the heap/stack gap once before `grbl_enter()`, and `$I` adds `[MEM:heap=<bytes above _end> stack=<deepest stack use> gap=<untouched bytes between them>]`. |
 
 ## Hardcoded assumptions
 
