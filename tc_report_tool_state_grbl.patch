@@ -1,57 +1,57 @@
 diff --git a/report.c b/report.c
-index f3fac47..38769c0 100644
+index e4dd9fe..4d268b8 100644
 --- a/report.c
 +++ b/report.c
-@@ -850,7 +850,7 @@ FLASHMEM void report_gcode_modes (stream_write_ptr stream_write)
+@@ -852,7 +852,7 @@ FLASHMEM void report_gcode_modes (stream_write_ptr stream_write)
  
      stream_write(gc_spindle_get(0)->state.on ? (gc_spindle_get(0)->state.ccw ? " M4" : " M3") : " M5");
  
--    if(gc_state.tool_change)
-+    if(gc_state.tool_change || sys.tool_change_macro)
+-    if(gc_state.flags.tool_change)
++    if(gc_state.flags.tool_change || sys.tool_change_macro)
          stream_write(" M6");
  
      if (gc_state.modal.coolant.value) {
-@@ -1258,7 +1258,10 @@ void report_realtime_status (stream_write_ptr stream_write, status_report_tracki
+@@ -1260,7 +1260,10 @@ void report_realtime_status (stream_write_ptr stream_write, status_report_tracki
  
      sys_state_t state = state_get();
  
--    switch (gc_state.tool_change && state == STATE_CYCLE ? STATE_TOOL_CHANGE : state) {
+-    switch (gc_state.flags.tool_change && state == STATE_CYCLE ? STATE_TOOL_CHANGE : state) {
 +    // Report-only: a macro tool change runs in Idle/Run, yet a sender polling mid-M6 must not see it as idle.
-+    bool tool_change_active = gc_state.tool_change || sys.tool_change_macro;
++    bool tool_change_active = gc_state.flags.tool_change || sys.tool_change_macro;
 +
 +    switch (tool_change_active && (state == STATE_IDLE || state == STATE_CYCLE) ? STATE_TOOL_CHANGE : state) {
  
          case STATE_IDLE:
              stream_write("Idle");
-@@ -1481,7 +1484,7 @@ void report_realtime_status (stream_write_ptr stream_write, status_report_tracki
+@@ -1505,7 +1508,7 @@ void report_realtime_status (stream_write_ptr stream_write, status_report_tracki
      } else
          report->flags.wco = Off;
  
--    if(report->flags.value || gc_state.tool_change) {
+-    if(report->flags.value || gc_state.flags.tool_change) {
 +    if(report->flags.value || tool_change_active) {
  
          if(report->flags.wco) {
              if(settings.status_report.machine_position) {
-@@ -1507,7 +1510,7 @@ void report_realtime_status (stream_write_ptr stream_write, status_report_tracki
+@@ -1531,7 +1534,7 @@ void report_realtime_status (stream_write_ptr stream_write, status_report_tracki
              stream_write(appendbuf(2, ",", uitoa((uint32_t)spindle_0->param->override_pct)));
          }
  
--        if(report->flags.spindle || report->flags.coolant || report->flags.tool || gc_state.tool_change) {
+-        if(report->flags.spindle || report->flags.coolant || report->flags.tool || gc_state.flags.tool_change) {
 +        if(report->flags.spindle || report->flags.coolant || report->flags.tool || tool_change_active) {
  
              coolant_state_t cl_state = hal.coolant.get_state();
  
-@@ -1530,7 +1533,7 @@ void report_realtime_status (stream_write_ptr stream_write, status_report_tracki
+@@ -1554,7 +1557,7 @@ void report_realtime_status (stream_write_ptr stream_write, status_report_tracki
              if (cl_state.mist)
                  *append++ = 'M';
  
--            if(gc_state.tool_change && !report->flags.tool)
+-            if(gc_state.flags.tool_change && !report->flags.tool)
 +            if(tool_change_active && !report->flags.tool)
                  *append++ = 'T';
  
              *append = '\0';
 diff --git a/system.h b/system.h
-index a1ac806..27a388c 100644
+index d68ba3d..8893fc4 100644
 --- a/system.h
 +++ b/system.h
 @@ -262,6 +262,7 @@ typedef struct system {

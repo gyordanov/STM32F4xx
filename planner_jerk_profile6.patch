@@ -1,9 +1,9 @@
 diff --git a/gcode.c b/gcode.c
-index 49a2f36..0d4275c 100644
+index 9a63803..ce6702a 100644
 --- a/gcode.c
 +++ b/gcode.c
-@@ -946,6 +946,9 @@ FLASHMEM void gc_init (bool stop)
- #endif
+@@ -962,6 +962,9 @@ FLASHMEM void gc_init (bool stop)
+     ngc_params_init();
  #if ENABLE_ACCELERATION_PROFILES
      gc_state.modal.acceleration_factor = gc_get_accel_factor(0); // Initialize machine with default
 +#if ENABLE_JERK_ACCELERATION
@@ -12,7 +12,7 @@ index 49a2f36..0d4275c 100644
  #endif
  
  
-@@ -3344,10 +3347,19 @@ status_code_t gc_execute_block (char *block)
+@@ -3417,10 +3420,19 @@ status_code_t gc_execute_block (char *block)
              if(gc_block.words.e)
                  RETURN(Status_GcodeUnsupportedCommand);
  
@@ -26,25 +26,25 @@ index 49a2f36..0d4275c 100644
 +            if(gc_block.words.p && !jerk_off && (gc_block.values.p < 1.0f || gc_block.values.p > 5.0f))
                  RETURN(Status_GcodeValueOutOfRange);
  
--            gc_state.modal.acceleration_factor = gc_get_accel_factor(gc_block.words.p ? (uint8_t)gc_block.values.p - 1 : 0);
-+            gc_state.modal.acceleration_factor = gc_get_accel_factor(gc_block.words.p && !jerk_off ? (uint8_t)gc_block.values.p - 1 : 0);
+-            gc_block.modal.acceleration_factor = gc_get_accel_factor(gc_block.words.p ? (uint8_t)gc_block.values.p - 1 : 0);
++            gc_block.modal.acceleration_factor = gc_get_accel_factor(gc_block.words.p && !jerk_off ? (uint8_t)gc_block.values.p - 1 : 0);
 +#if ENABLE_JERK_ACCELERATION
-+            gc_state.modal.jerk_off = jerk_off;
++            gc_block.modal.jerk_off = jerk_off;
 +#endif
              gc_block.words.p = Off;
              break;
  #endif
-@@ -4164,6 +4176,9 @@ status_code_t gc_execute_block (char *block)
-     plan_data.condition.target_validated = plan_data.condition.target_valid = sys.soft_limits.mask == 0;
+@@ -4651,6 +4663,9 @@ status_code_t gc_execute_block (char *block)
+     plan_data.feed_rate = gc_state.feed_rate;
  #if ENABLE_ACCELERATION_PROFILES
-     plan_data.acceleration_factor = gc_state.modal.acceleration_factor;
+     plan_data.acceleration_factor = gc_state.modal.acceleration_factor = gc_block.modal.acceleration_factor;
 +#if ENABLE_JERK_ACCELERATION
-+    plan_data.jerk_off = gc_state.modal.jerk_off;
++    plan_data.jerk_off = gc_state.modal.jerk_off = gc_block.modal.jerk_off;
 +#endif
  #endif
  
-     // Intercept jog commands and complete error checking for valid jog commands and execute.
-@@ -5157,6 +5172,9 @@ status_code_t gc_execute_block (char *block)
+     if(gc_state.modal.feed_mode == FeedMode_InverseTime)
+@@ -5267,6 +5282,9 @@ status_code_t gc_execute_block (char *block)
              gc_state.modal.override_ctrl.spindle_rpm_disable = Off;
  #if ENABLE_ACCELERATION_PROFILES
              gc_state.modal.acceleration_factor = gc_get_accel_factor(0);
@@ -55,10 +55,10 @@ index 49a2f36..0d4275c 100644
              for(idx = 0; idx < N_SYS_SPINDLE; idx++) {
                  if(gc_state.modal.spindle[idx].hal) {
 diff --git a/gcode.h b/gcode.h
-index 18ac54c..5b8f131 100644
+index a11db55..9baaa9b 100644
 --- a/gcode.h
 +++ b/gcode.h
-@@ -569,6 +569,9 @@ typedef struct {
+@@ -579,6 +579,9 @@ typedef struct {
      bool canned_cycle_active;
  #if ENABLE_ACCELERATION_PROFILES
      float acceleration_factor;           //!< {G187} currently active factor of acceleration profile
@@ -69,10 +69,10 @@ index 18ac54c..5b8f131 100644
      float spline_pq[2];                  //!< {G5}
  //@}
 diff --git a/planner.c b/planner.c
-index c615a55..cd5e0d8 100644
+index bb3f140..c3fe79d 100644
 --- a/planner.c
 +++ b/planner.c
-@@ -536,7 +536,12 @@ bool plan_buffer_line (float *target, plan_line_data_t *pl_data)
+@@ -535,7 +535,12 @@ bool plan_buffer_line (float *target, plan_line_data_t *pl_data)
  //    block->acceleration_factor = pl_data->acceleration_factor;
  #endif
  #if ENABLE_JERK_ACCELERATION
@@ -87,7 +87,7 @@ index c615a55..cd5e0d8 100644
          block->jerk = limit_jerk_by_axis_maximum(unit_vec);
    #if ENABLE_ACCELERATION_PROFILES
 diff --git a/planner.h b/planner.h
-index 717b188..2fa2a6e 100644
+index 82da7b6..1098ec5 100644
 --- a/planner.h
 +++ b/planner.h
 @@ -135,6 +135,9 @@ typedef struct {

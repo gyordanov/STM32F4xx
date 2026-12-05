@@ -57,6 +57,8 @@
 
 #if FLASH_ENABLE
 #include "flash.h"
+#elif BBRAM_ENABLE
+extern bool bbram_init (void);
 #endif
 
 #if QEI_ENABLE || SPINDLE_ENCODER_ENABLE
@@ -159,9 +161,6 @@ static input_signal_t inputpin[] = {
 #endif
 #ifdef W_HOME_PIN
     { .id = Input_HomeW,          .port = W_HOME_PORT,        .pin = W_HOME_PIN,          .group = PinGroup_Home },
-#endif
-#ifdef MOTOR_FAULT_PIN
-    { .id = Input_MotorFaultX,    .port = X_MOTOR_FAULT_PORT,  .pin = X_MOTOR_FAULT_PIN,  .group = PinGroup_Motor_Fault },
 #endif
 #ifdef SPINDLE_INDEX_PIN
     { .id = Input_SpindleIndex,   .port = SPINDLE_INDEX_PORT, .pin = SPINDLE_INDEX_PIN,   .group = PinGroup_SpindleIndex },
@@ -1923,30 +1922,55 @@ static void rgb_out_masked (uint16_t device, rgb_color_t color, rgb_color_mask_t
 
 #endif
 
+static volatile uint32_t lock;
+
+static void disable_irq (void)
+{
+    if(!__get_PRIMASK() || lock) {
+        lock++;
+        __disable_irq();
+    }
+}
+
+static void enable_irq (void)
+{
+    if(lock && !--lock)
+        __enable_irq();
+}
+
 // Helper functions for setting/clearing/inverting individual bits atomically (uninterruptable)
 static void bitsSetAtomic (volatile uint_fast16_t *ptr, uint_fast16_t bits)
 {
-    __disable_irq();
+    uint32_t irq = __get_PRIMASK();
+    __set_PRIMASK(1);
+
     *ptr |= bits;
-    __enable_irq();
+
+    __set_PRIMASK(irq);
 }
 
 static uint_fast16_t bitsClearAtomic (volatile uint_fast16_t *ptr, uint_fast16_t bits)
 {
-    __disable_irq();
+    uint32_t irq = __get_PRIMASK();
+    __set_PRIMASK(1);
+
     uint_fast16_t prev = *ptr;
     *ptr &= ~bits;
-    __enable_irq();
+
+    __set_PRIMASK(irq);
 
     return prev;
 }
 
 static uint_fast16_t valueSetAtomic (volatile uint_fast16_t *ptr, uint_fast16_t value)
 {
-    __disable_irq();
+    uint32_t irq = __get_PRIMASK();
+    __set_PRIMASK(1);
+
     uint_fast16_t prev = *ptr;
     *ptr = value;
-    __enable_irq();
+
+    __set_PRIMASK(irq);
 
     return prev;
 }
@@ -2774,7 +2798,7 @@ bool driver_init (void)
 #else
     hal.info = "STM32F401";
 #endif
-    hal.driver_version = "261003";
+    hal.driver_version = "261202";
     hal.driver_url = GRBL_URL "/STM32F4xx";
 #ifdef BOARD_NAME
     hal.board = BOARD_NAME;
@@ -2784,7 +2808,7 @@ bool driver_init (void)
 #endif
     hal.driver_setup = driver_setup;
     hal.f_mcu = HAL_RCC_GetHCLKFreq() / 1000000UL;
-    hal.f_step_timer = HAL_RCC_GetPCLK1Freq() * 2 / STEPPER_TIMER_DIV;
+    hal.f_step_timer = HAL_RCC_GetPCLK1Freq() * (LL_RCC_GetAPB1Prescaler() ? 2 : 1) / STEPPER_TIMER_DIV;
     hal.rx_buffer_size = RX_BUFFER_SIZE;
     hal.get_free_mem = get_free_mem;
     hal.delay_ms = &driver_delay;
@@ -2823,8 +2847,8 @@ bool driver_init (void)
     hal.control.get_state = systemGetState;
 
     hal.reboot = NVIC_SystemReset;
-    hal.irq_enable = __enable_irq;
-    hal.irq_disable = __disable_irq;
+    hal.irq_enable = enable_irq;
+    hal.irq_disable = disable_irq;
 #if I2C_STROBE_ENABLE || defined(SPI_IRQ_PIN)
     hal.irq_claim = irq_claim;
 #endif
@@ -2918,6 +2942,9 @@ bool driver_init (void)
 #if EEPROM_ENABLE
     if(!i2c_eeprom_init())
         task_run_on_startup(task_raise_alarm, (void *)Alarm_NVS_Failed);
+#elif BBRAM_ENABLE
+    if(!bbram_init())
+        task_run_on_startup(task_raise_alarm, (void *)Alarm_NVS_Failed);
 #elif FLASH_ENABLE
     hal.nvs.type = NVS_Flash;
     hal.nvs.size_max = 1024 * 16;
@@ -2943,15 +2970,10 @@ bool driver_init (void)
     hal.limits_cap = get_limits_cap();
     hal.home_cap = get_home_cap();
     hal.motor_fault_cap = get_motor_fault_cap();
-#if SPINDLE_ENCODER_ENABLE
-    hal.driver_cap.spindle_encoder = On;
-#endif
     hal.coolant_cap.bits = COOLANT_ENABLE;
     hal.driver_cap.software_debounce = On;
     hal.driver_cap.step_pulse_delay = On;
-    hal.driver_cap.amass_level = 3;
-    hal.driver_cap.control_pull_up = On;
-    hal.driver_cap.limits_pull_up = On;
+    hal.driver_cap.pullup_enabled = PULLUPS_ENABLE;
 
     static pin_group_pins_t aux_digital_in = {0}, aux_digital_out = {0},
                             aux_analog_in = {0}, aux_analog_out = {0};
@@ -3060,6 +3082,10 @@ bool driver_init (void)
     driver_spindles_init();
 #endif
 
+#if SPINDLE_ENCODER_ENABLE || (QEI_ENABLE && defined(QEI_PORT))
+    driver_encoders_init();
+#endif
+
 #if STEP_INJECT_ENABLE
     if((step_pulse.inject.timer = hal.timer.claim((timer_cap_t){ .periodic = Off }, 100))) {
         hal.stepper.output_step = stepperOutputStep;
@@ -3073,10 +3099,6 @@ bool driver_init (void)
 #elif TRINAMIC_UART_ENABLE
     extern void tmc_uart_init (void);
     tmc_uart_init();
-#endif
-
-#if SPINDLE_ENCODER_ENABLE || (QEI_ENABLE && defined(QEI_PORT))
-    driver_encoders_init();
 #endif
 
 #ifdef HAS_BOARD_INIT

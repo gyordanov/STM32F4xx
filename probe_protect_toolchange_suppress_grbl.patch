@@ -1,8 +1,8 @@
 diff --git a/settings.c b/settings.c
-index b2c0de1..e28b300 100644
+index e18255b..b3261bf 100644
 --- a/settings.c
 +++ b/settings.c
-@@ -1316,7 +1316,7 @@ static status_code_t set_probe_flags (setting_id_t id, uint_fast16_t int_value)
+@@ -1312,7 +1312,7 @@ static status_code_t set_probe_flags (setting_id_t id, uint_fast16_t int_value)
  //    settings.probe.? = bit_istrue(int_value, bit(2));
      settings.probe.toolsetter_auto_select = bit_istrue(int_value, bit(3)) && hal.driver_cap.toolsetter && hal.probe.select;
      settings.probe.probe2_auto_select = bit_istrue(int_value, bit(4)) && hal.driver_cap.probe2 && hal.probe.select;
@@ -11,7 +11,7 @@ index b2c0de1..e28b300 100644
  
      hal.probe.configure(false, false);
  
-@@ -3839,14 +3839,10 @@ FLASHMEM void settings_init (void)
+@@ -3870,14 +3870,10 @@ FLASHMEM void settings_init (void)
  #endif
  
      mask = 0b00011 | (hal.probe.select ? ((hal.driver_cap.toolsetter << 3) | (hal.driver_cap.probe2 << 4)) : 0);
@@ -31,7 +31,7 @@ index b2c0de1..e28b300 100644
  
      if(!settings.flags.settings_downgrade && settings.version.build != (GRBL_BUILD - 20000000UL)) {
 diff --git a/system.c b/system.c
-index 71324a3..d1f7432 100644
+index c7a6e50..a3c260c 100644
 --- a/system.c
 +++ b/system.c
 @@ -135,7 +135,10 @@ ISR_CODE void ISR_FUNC(control_interrupt_handler)(control_signals_t signals)
@@ -42,7 +42,7 @@ index 71324a3..d1f7432 100644
 +                // Suppress probe protection during a tool change: the toolsetter touch-off pull-off
 +                // edges the probe input (shared/XOR'd with the toolsetter on some boards) while the
 +                // motion runs in STATE_CYCLE with probing off, which would otherwise false-trip Alarm 13.
-+                if(sys.probing_state == Probing_Off && (state_get() & (STATE_CYCLE|STATE_JOG)) && !gc_state.tool_change) {
++                if(sys.probing_state == Probing_Off && (state_get() & (STATE_CYCLE|STATE_JOG)) && !gc_state.flags.tool_change) {
                      system_set_exec_state_flag(EXEC_STOP);
                      sys.alarm_pending = Alarm_ProbeProtect;
                  } else

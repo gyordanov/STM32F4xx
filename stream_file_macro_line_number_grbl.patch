@@ -1,15 +1,15 @@
 diff --git a/stream_file.c b/stream_file.c
-index 257e1e9..56e2807 100644
+index a7facda..81bfbe2 100644
 --- a/stream_file.c
 +++ b/stream_file.c
-@@ -177,6 +177,12 @@ FLASHMEM bool stream_redirect_active (vfs_file_t *parent)
+@@ -181,6 +181,12 @@ FLASHMEM bool stream_redirect_active (vfs_file_t *parent)
      return parent ? is_macro_parent(parent) : rd_streams != NULL;
  }
  
 +// Line counter of the file macro being read: the value Ln: reports while it runs.
 +FLASHMEM line_number_t stream_redirect_line_number (void)
 +{
-+    return line_number;
++    return line.number;
 +}
 +
  // For an owner about to close file while macros it launched are still on the stack:

@@ -75,7 +75,7 @@ Backup SRAM layout at `0x40024000`: `Inc/crash_log.h`.
 On every boot, `my_plugin_init()` enables backup SRAM, captures `RCC->CSR` → `log[8]`,
 clears the live breadcrumb words, then clears the hardware flags with `__HAL_RCC_CLEAR_RESET_FLAGS()`.
 
-Also hooks `grbl.on_stream_changed` to inject `M1` (optional stop) when an SD card stream begins.
+Also hooks `grbl.on_stream_changed` to inject `M0` (program pause) when an SD card stream begins.
 
 ### 7. `Src/stm32f4xx_it.c` — Auto-reboot fault handlers
 Replaces all `while(1)` fault handlers with naked stubs that call `crash_capture_and_reset()` on a private stack:

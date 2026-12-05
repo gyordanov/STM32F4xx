@@ -93,7 +93,7 @@ static status_code_t crashclr_command (sys_state_t state, char *line)
     return on_unknown_sys_command ? on_unknown_sys_command(state, line) : Status_Unhandled;
 }
 
-// Inject M1 when an SD/file stream starts (non-file -> file transition).
+// Inject M0 when an SD/file stream starts (non-file -> file transition).
 // The sdcard plugin re-binds a running job to a reconnected sender and then
 // signals a stream change with the file still active; tracking the previous
 // state keeps that from pausing a running job (the pre-refactor core passed
@@ -110,9 +110,9 @@ static void stream_changed (void)
 
     if(is_file && !was_file) {
         was_file = true;
-        char m1[5];
-        strcpy(m1, "M1");
-        gc_execute_block(m1);
+        char m0[5];
+        strcpy(m0, "M0");
+        gc_execute_block(m0);
     } else
         was_file = is_file;
 }
