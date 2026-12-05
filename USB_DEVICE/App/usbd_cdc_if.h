@@ -48,8 +48,14 @@
   * @{
   */
 /* Define size for the receive and transmit buffer over CDC */
+/* 64 is enough: RX is armed for one 64-byte FS packet, and TX is only registered
+   with length 0 since CDC_Transmit_FS sends from the caller's buffer. */
+#ifndef APP_RX_DATA_SIZE
 #define APP_RX_DATA_SIZE  2048
+#endif
+#ifndef APP_TX_DATA_SIZE
 #define APP_TX_DATA_SIZE  2048
+#endif
 /* USER CODE BEGIN EXPORTED_DEFINES */
 
 /* USER CODE END EXPORTED_DEFINES */
