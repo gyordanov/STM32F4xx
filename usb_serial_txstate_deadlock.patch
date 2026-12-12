@@ -1,5 +1,5 @@
 diff --git a/Src/usb_serial.c b/Src/usb_serial.c
-index a91e52d..76a3908 100644
+index 5b46d8d..5e19494 100644
 --- a/Src/usb_serial.c
 +++ b/Src/usb_serial.c
 @@ -39,9 +39,11 @@ static enqueue_realtime_command_ptr enqueue_realtime_command = protocol_enqueue_
@@ -27,15 +27,17 @@ index a91e52d..76a3908 100644
 +
      txbuf.s = txbuf.use_tx2data ? txbuf.data2 : txbuf.data;
  
-     while(CDC_Transmit_FS(txbuf.s, txbuf.length) == USBD_BUSY) {
+-    while(usb_linestate.pin.dtr && CDC_Transmit_FS(txbuf.s, txbuf.length) == USBD_BUSY) {
 -        if(!hal.stream_blocking_callback())
++    while(CDC_Transmit_FS(txbuf.s, txbuf.length) == USBD_BUSY) {
 +        if(!hal.stream_blocking_callback() || !is_connected())
              return false;
      }
  
      if(txbuf.length % 64 == 0) {
-         while(CDC_Transmit_FS(&dummy, 0) == USBD_BUSY) {
+-        while(usb_linestate.pin.dtr && CDC_Transmit_FS(&dummy, 0) == USBD_BUSY) {
 -            if(!hal.stream_blocking_callback())
++        while(CDC_Transmit_FS(&dummy, 0) == USBD_BUSY) {
 +            if(!hal.stream_blocking_callback() || !is_connected())
                  return false;
          }

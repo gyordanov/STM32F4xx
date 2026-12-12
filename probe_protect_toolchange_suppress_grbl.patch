@@ -1,5 +1,5 @@
 diff --git a/settings.c b/settings.c
-index e18255b..b3261bf 100644
+index 45fe6a4..ebcf1ed 100644
 --- a/settings.c
 +++ b/settings.c
 @@ -1312,7 +1312,7 @@ static status_code_t set_probe_flags (setting_id_t id, uint_fast16_t int_value)
@@ -11,7 +11,7 @@ index e18255b..b3261bf 100644
  
      hal.probe.configure(false, false);
  
-@@ -3870,14 +3870,10 @@ FLASHMEM void settings_init (void)
+@@ -3891,14 +3891,10 @@ FLASHMEM void settings_init (void)
  #endif
  
      mask = 0b00011 | (hal.probe.select ? ((hal.driver_cap.toolsetter << 3) | (hal.driver_cap.probe2 << 4)) : 0);
@@ -31,7 +31,7 @@ index e18255b..b3261bf 100644
  
      if(!settings.flags.settings_downgrade && settings.version.build != (GRBL_BUILD - 20000000UL)) {
 diff --git a/system.c b/system.c
-index c7a6e50..a3c260c 100644
+index 030a704..7a34a3a 100644
 --- a/system.c
 +++ b/system.c
 @@ -135,7 +135,10 @@ ISR_CODE void ISR_FUNC(control_interrupt_handler)(control_signals_t signals)

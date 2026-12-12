@@ -1,5 +1,5 @@
 diff --git a/stream.c b/stream.c
-index daaf146..89370c8 100644
+index bcff798..c637216 100644
 --- a/stream.c
 +++ b/stream.c
 @@ -172,7 +172,9 @@ FLASHMEM const io_stream_status_t *stream_get_uart_status (uint8_t instance)
@@ -26,7 +26,7 @@ index daaf146..89370c8 100644
          return stream.enqueue_realtime_command(c);
  
 diff --git a/system.c b/system.c
-index a3c260c..ff16521 100644
+index 7a34a3a..31f3821 100644
 --- a/system.c
 +++ b/system.c
 @@ -66,6 +66,34 @@ FLASHMEM uint8_t system_axis_mask (void)

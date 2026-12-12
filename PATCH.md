@@ -4,20 +4,27 @@ Local stability and machine-behavior patches for this FlexiHAL configuration. Th
 
 ## Base revisions
 
-Patches were regenerated on branch `upstream-2026-12` against these submodule pins
-(the pins recorded by grblHAL/STM32F4xx `master` ddefade, except `networking/`, which is held
+Patches were regenerated on branch `upstream-2026-12b` against these submodule pins
+(the pins recorded by grblHAL/STM32F4xx `master` 0de11d0, except `networking/`, which is held
 at `dbcfead`, the pin of 85bd2e0). Applying the patches in the order below to clean checkouts
 of these pins reproduces the working-tree files byte-for-byte.
 
 | Submodule | Pin | Patches (apply order) |
 |---|---|---|
-| root (`Src/`) | driver tree at `master` ddefade (same files as 85bd2e0) | `spi_timeout`, `usb_serial_txstate_deadlock`, `spi_contention_and_net_watchdog` (`Src/w5x00_ll_driver.c` part) |
-| `grbl/` | `977ba56` | `planner_jerk_rapids`, `probe_protect_toolchange_suppress_grbl`, `probe_protect_ignore_release_edge_grbl`, `toolchange_cycle_start_ack_grbl`, `wcs_rotation_core_grbl`, `wcs_rotation_storage_normalization`, then (after `planner_jerk_profile6`, `crash_breadcrumbs_grbl`) `stream_file_macro_survives_stream_change_grbl`, `stream_file_macro_line_number_grbl`, `tc_report_tool_state_grbl` |
+| root (`Src/`) | driver tree at `master` 0de11d0 | `spi_timeout`, `usb_serial_txstate_deadlock`, `spi_contention_and_net_watchdog` (`Src/w5x00_ll_driver.c` part) |
+| `grbl/` | `0d15751` (build 20261212) | `planner_jerk_rapids`, `probe_protect_toolchange_suppress_grbl`, `probe_protect_ignore_release_edge_grbl`, `toolchange_cycle_start_ack_grbl`, `wcs_rotation_core_grbl`, `wcs_rotation_storage_normalization`, then (after `planner_jerk_profile6`, `crash_breadcrumbs_grbl`) `stream_file_macro_survives_stream_change_grbl`, `stream_file_macro_line_number_grbl`, `tc_report_tool_state_grbl` |
 | `networking/` | `dbcfead` | `websocket_pbuf_leak`, `websocket_mpg_infinite_loop`, `spi_contention_and_net_watchdog` (`networking/` part) |
 | `sdcard/` | `5f26932` | `sdcard_job_survives_sender_disconnect`, then (after `crash_breadcrumbs_sdcard`, see below) `sdcard_eof_rewind_null_handle_sdcard`, `sdcard_no_auto_rerun_sdcard`, `sdcard_macro_survives_reconnect_sdcard`, `sdcard_macro_error_safe_stop_sdcard`, `tc_report_tool_state_sdcard`, `sdcard_line_number_hook_once_sdcard` |
 | `keypad/` | `9d20a28` | `keypad_macro_survives_stream_change_keypad` |
 
-Port notes for this base (2026-12, second round: grbl `977ba56`, sdcard `5f26932`):
+Port notes for this base (2026-12, third round: driver `0de11d0`, grbl `0d15751`, plasma `a6d6d68`):
+
+- Every grbl patch applies unchanged on `0d15751`; the regenerated files differ only in `index`/`@@` lines. No patch dropped: neither upstream commit (`ed377fe`, `0d15751`) touches a patched hunk.
+- `usb_serial_txstate_deadlock`: upstream `416c083` gates the two `usb_write()` busy-waits on `usb_linestate.pin.dtr`. Ours is kept and replaces that gate: `is_connected()` also requires `USBD_STATE_CONFIGURED` (a detached cable leaves DTR latched), adds the 15 ms settle, and guards `usbPutC`/`usbWriteS`/`usbWrite`, which upstream leaves unguarded. Regenerated against `0de11d0`.
+- `sdcard/` and `keypad/` pins are unchanged by `0de11d0`, so their patches are unchanged. `networking/` stays at `dbcfead` (upstream now pins `e853523`); the new core builds against it.
+- `Src/my_plugin.c` still injects `M0` for the SD Pause.
+
+Port notes for the previous base (2026-12, second round: grbl `977ba56`, sdcard `5f26932`):
 
 - Every patch applies unchanged on top of the first-round port below; no re-port.
 - `networking/` stays at `dbcfead`: ddefade pins `0b65072` (TLS/altcp refactor), where `spi_contention_and_net_watchdog` no longer applies to `wiznet/enet.c`.

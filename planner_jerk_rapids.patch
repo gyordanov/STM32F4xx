@@ -1,8 +1,8 @@
 diff --git a/planner.c b/planner.c
-index f7afc79..c615a55 100644
+index d8fb6ff..bb3f140 100644
 --- a/planner.c
 +++ b/planner.c
-@@ -536,7 +536,7 @@ bool plan_buffer_line (float *target, plan_line_data_t *pl_data)
+@@ -535,7 +535,7 @@ bool plan_buffer_line (float *target, plan_line_data_t *pl_data)
  //    block->acceleration_factor = pl_data->acceleration_factor;
  #endif
  #if ENABLE_JERK_ACCELERATION

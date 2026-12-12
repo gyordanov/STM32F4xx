@@ -433,10 +433,10 @@ index 6449702..a11db55 100644
  
  char *gc_coord_system_to_str (coord_system_id_t id);
 diff --git a/report.c b/report.c
-index fc1e1d4..e4dd9fe 100644
+index ca9da30..4f576c1 100644
 --- a/report.c
 +++ b/report.c
-@@ -1331,8 +1331,8 @@ void report_realtime_status (stream_write_ptr stream_write, status_report_tracki
+@@ -1330,8 +1330,8 @@ void report_realtime_status (stream_write_ptr stream_write, status_report_tracki
          // Apply work coordinate offsets and tool length offset to current position.
          for(idx = 0; idx < system_n_axis(); idx++) {
              wco[idx] = gc_get_offset(idx, true);

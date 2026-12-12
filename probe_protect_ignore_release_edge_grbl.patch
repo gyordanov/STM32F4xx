@@ -1,5 +1,5 @@
 diff --git a/probe.c b/probe.c
-index d96519a..5a5edd3 100644
+index 6a0bae0..7914d03 100644
 --- a/probe.c
 +++ b/probe.c
 @@ -20,6 +20,12 @@
@@ -15,7 +15,7 @@ index d96519a..5a5edd3 100644
  
  typedef struct {
      probe_id_t probe_id;
-@@ -40,16 +46,42 @@ static void probe_irq_handler (uint8_t port, bool state)
+@@ -40,16 +46,42 @@ ISR_CODE static void ISR_FUNC(probe_irq_handler)(uint8_t port, bool state)
          if(!probe_state.was_probing) {
              probe_state.was_probing = true;
          }
