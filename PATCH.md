@@ -142,6 +142,8 @@ Direct W5500 frame transfers, generated on top of the `networking/` portion abov
 ```bash
 git -C networking apply --check ../w5500_direct_pbuf_networking.patch
 git -C networking apply ../w5500_direct_pbuf_networking.patch
+git -C networking apply --check ../websocket_freeze_and_overflow.patch
+git -C networking apply ../websocket_freeze_and_overflow.patch
 ```
 
 ## What the patches change
@@ -168,6 +170,7 @@ git -C networking apply ../w5500_direct_pbuf_networking.patch
 | Hardware FPU | `flexi_hardfloat.py` in `[env:flexi]` `extra_scripts` (not a patch file): `-mfpu=fpv4-sp-d16 -mfloat-abi=hard` for compiler and linker. PlatformIO passes neither, so all float maths was software before. |
 | W5500 SPI DMA | `Src/w5x00_ll_driver.c` (not a patch file): transfers of `WIZCHIP_DMA_MIN_LEN` (32) bytes and up use DMA; shorter ones stay byte by byte. |
 | W5500 frame buffers | `w5500_direct_pbuf_networking`: frames move directly between lwIP pbufs and the chip, no staging buffers (3.1K RAM), and the chip's receive buffer is 16K instead of 8K. |
+| Websocket freeze | `websocket_freeze_and_overflow`: commands from a closing websocket no longer hang the controller, a full receive buffer no longer loses its content, and split control frames no longer overrun the heap. |
 
 ## Hardcoded assumptions
 

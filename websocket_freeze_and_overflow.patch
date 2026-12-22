@@ -1,0 +1,102 @@
+diff --git a/websocketd.c b/websocketd.c
+index 21b9db8..9ebdfaf 100644
+--- a/websocketd.c
++++ b/websocketd.c
+@@ -313,10 +313,12 @@ bool websocketd_RxPutC (char c)
+         if(!enqueue_realtime_command(c)) {
+             if(xSemaphoreTake(rx_mux, portMAX_DELAY) == pdTRUE) {
+                 uint_fast16_t next_head = BUFNEXT(streambuffers.rxbuf.head, streambuffers.rxbuf);
+-                if((overflow = next_head == streambuffers.rxbuf.tail))  // If buffer full
+-                    streambuffers.rxbuf.overflow = true;                // flag overflow
+-                streambuffers.rxbuf.data[streambuffers.rxbuf.head] = c; // add data to buffer
+-                streambuffers.rxbuf.head = next_head;                   // and update pointer
++                if((overflow = next_head == streambuffers.rxbuf.tail))      // If buffer full
++                    streambuffers.rxbuf.overflow = true;                    // flag overflow, the caller keeps the character
++                else {
++                    streambuffers.rxbuf.data[streambuffers.rxbuf.head] = c; // add data to buffer
++                    streambuffers.rxbuf.head = next_head;                   // and update pointer
++                }
+                 xSemaphoreGive(rx_mux);
+             }
+         }
+@@ -629,15 +631,14 @@ FLASHMEM static void websocket_close_conn (ws_sessiondata_t *session, struct tcp
+ 
+ FLASHMEM static bool collect_msg_frame (frame_header_t *header, uint8_t *payload, uint32_t len)
+ {
+-    if(header->payload_rem > len && header->payload_rem == header->payload_len) {
+-        if((header->frame = malloc(header->payload_len + header->idx)))
+-            memcpy(header->frame, &header->data, header->idx);
+-    }
+-
+-    header->payload_rem -= len;
++    // Only the payload is kept: that is what the callers use the frame as.
++    if(header->payload_rem > len && header->payload_rem == header->payload_len)
++        header->frame = malloc(header->payload_len);
+ 
+     if(header->frame)
+-        memcpy(header->frame + header->idx + header->payload_len - header->payload_rem - 1, payload, len);
++        memcpy(header->frame + header->payload_len - header->payload_rem, payload, len);
++
++    header->payload_rem -= len;
+ 
+     return header->frame != NULL;
+ }
+@@ -693,6 +694,12 @@ FLASHMEM static uint32_t websocket_msg_parse (ws_sessiondata_t *session, uint8_t
+             case WsOpcode_Continuation:
+                 // Something went wrong, exit fragment handling mode
+                 session->fragment_opcode = WsOpcode_Continuation;
++                if((frame_done = plen >= session->header.payload_rem))
++                    plen -= session->header.payload_rem;
++                else {
++                    session->header.payload_rem -= plen;
++                    plen = 0;
++                }
+                 break;
+ 
+             case WsOpcode_Binary:
+@@ -701,14 +708,14 @@ FLASHMEM static uint32_t websocket_msg_parse (ws_sessiondata_t *session, uint8_t
+                 //  No break
+             case WsOpcode_Text:
+ 
+-                if(fs.fin)
+-                    session->fragment_opcode = WsOpcode_Continuation;
++                if(session->header.payload_len == 0)
++                    frame_done = true;
+ 
+                 if(session->header.payload_rem == session->header.payload_len && ((session->on_txt_frame_received && !is_binary) || (session->on_bin_frame_received && is_binary))) {
+                     if((session->collect_payload = frame_done = plen >= session->header.payload_len))
+                         session->payload = payload;
+                     else
+-                        session->collect_payload = session->header.payload_len > 0 && (session->payload = malloc(session->header.payload_len + is_binary ? 0 : 1)) != NULL;
++                        session->collect_payload = session->header.payload_len > 0 && (session->payload = malloc(session->header.payload_len + (is_binary ? 0 : 1))) != NULL;
+                         //TODO: handle malloc failure?
+                 }
+ 
+@@ -760,7 +767,7 @@ FLASHMEM static uint32_t websocket_msg_parse (ws_sessiondata_t *session, uint8_t
+                                 session->payload = NULL;
+                             }
+                         }
+-                    } else if(session == streambuffers.session && session->stream_state.connected && !hal.stream.state.is_mpg) { // Unmask and push into RX buffer on the go
++                    } else if(session == streambuffers.session && session->state == WsState_Connected && session->stream_state.connected && !hal.stream.state.is_mpg) { // Unmask and push into RX buffer on the go
+ 
+                         uint_fast16_t i = session->header.rx_index;
+ 
+@@ -777,7 +784,8 @@ FLASHMEM static uint32_t websocket_msg_parse (ws_sessiondata_t *session, uint8_t
+                         frame_done = (session->header.payload_rem = session->header.payload_len - session->header.rx_index) == 0;
+ 
+                     } else { // No client, sink payload
+-                        plen = 0;
++                        plen -= payload_len;
++                        session->header.rx_index += payload_len;
+                         frame_done = (session->header.payload_rem = session->header.payload_rem - payload_len) == 0;
+                     }
+                 }
+@@ -856,6 +864,8 @@ FLASHMEM static uint32_t websocket_msg_parse (ws_sessiondata_t *session, uint8_t
+         }
+ 
+         if(frame_done) {
++            if(fs.fin && (fs.opcode == WsOpcode_Text || fs.opcode == WsOpcode_Binary))
++                session->fragment_opcode = WsOpcode_Continuation;
+             if(session->payload) {
+                 free(session->payload);
+                 session->payload = NULL;
