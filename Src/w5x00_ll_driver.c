@@ -19,6 +19,12 @@
 #define WIZCHIP_SPI_PRESCALER SPI_BAUDRATEPRESCALER_4
 #endif
 
+// Transfers shorter than this go byte by byte: setting up a DMA transfer and taking
+// its interrupt costs more than clocking out a few register bytes.
+#ifndef WIZCHIP_DMA_MIN_LEN
+#define WIZCHIP_DMA_MIN_LEN 32
+#endif
+
 typedef struct {
     GPIO_TypeDef *port;
     uint16_t pin;
@@ -70,6 +76,22 @@ static void wizchip_critical_section_unlock (void)
     spi_bus_unlock();
 }
 
+static void wizchip_read_burst (uint8_t *data, uint16_t len)
+{
+    if(len >= WIZCHIP_DMA_MIN_LEN)
+        spi_read(data, len);
+    else while(len--)
+        *data++ = spi_get_byte();
+}
+
+static void wizchip_write_burst (uint8_t *data, uint16_t len)
+{
+    if(len >= WIZCHIP_DMA_MIN_LEN)
+        spi_write(data, len);
+    else while(len--)
+        spi_put_byte(*data++);
+}
+
 static bool wizchip_gpio_interrupt_callback (uint_fast8_t id, bool level)
 {
     irq_callback();
@@ -119,9 +141,7 @@ wizchip_init_err_t wizchip_initialize (void)
     reg_wizchip_cris_cbfunc(wizchip_critical_section_lock, wizchip_critical_section_unlock);
     reg_wizchip_cs_cbfunc(wizchip_select, wizchip_deselect);
     reg_wizchip_spi_cbfunc(spi_get_byte, (void (*)(uint8_t))spi_put_byte);
-#ifndef USE_SPI_DMA
-    reg_wizchip_spiburst_cbfunc((void (*)(uint8_t*, uint16_t))spi_read, (void (*)(uint8_t*, uint16_t))spi_write);
-#endif
+    reg_wizchip_spiburst_cbfunc(wizchip_read_burst, wizchip_write_burst);
 
     /* W5x00 initialize */
 
