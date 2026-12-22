@@ -39,6 +39,7 @@ Flexi-HAL board.  Three classes:
 | `sdcard_macro_error_safe_stop_sdcard` | `sdcard/macros.c` | submodule | SAFETY: a failed file macro (`onG65MacroError`, failure branch of `onG65MacroEOF`) only closed the macro, so e.g. `tc.macro` failing after `M3` left the spindle running. Now queued motion is decelerated and discarded the way `EXEC_STOP` does it, then `gc_spindle_off()` / `gc_coolant(0)` switch spindle and coolant off and update the modal state. Unlike `EXEC_STOP` there is no `gc_init`: the parser keeps its last error (so lines a sender queued behind `M6` stay rejected), tool, offsets and modes, and `ts.macro` is not re-run. The tool change stays incomplete. Message is `error N in macro P<id>.macro line L`. Needs `stream_file_macro_line_number_grbl`. Apply after `sdcard_macro_survives_reconnect_sdcard`. |
 | `tc_report_tool_state_grbl` + `tc_report_tool_state_sdcard` | `grbl/report.c`, `grbl/system.h`, `sdcard/macros.c` | submodule | Mid-`tc.macro` (spindle spin-up, planner empty) the status report said `Idle`, so a sender reconnecting during an ATC tool change unlocked jogging and sent setup commands. The realtime report now prints `Tool` when the real state is Idle/Run and either `gc_state.flags.tool_change` (built-in M6) or the new `sys.tool_change_macro` is set. `macros.c` sets that flag when `macro_tool_change` starts `tc.macro` and clears it when the tc.macro stack entry pops in `end_macro` (M99, EOF, error incl. `macro_failed_stop`, soft reset / stop unwind via `plugin_reset`); `sys` is also zeroed on reset. Report-only: no `state_set(STATE_TOOL_CHANGE)`, so jogging / cycle-start / `0xA3` semantics during the macro are unchanged. Apply after `sdcard_macro_error_safe_stop_sdcard` / `stream_file_macro_line_number_grbl`. |
 | `sdcard_line_number_hook_once_sdcard` | `sdcard/fs_stream.c` | submodule | A second `$F=` in one boot hung the controller (no `ok`, no fault, no reboot) when the first file macro of the boot ran inside an SD job. `stream_file()` used its NULL saved `on_line_number_assigned` pointer as "not hooked", but NULL is also the legitimate saved value; after `grbl/stream_file.c` chained on top, the next job installed the SD handler again and the chain looped forever. A `line_number_hooked` flag (same idiom as `stream_changed_hooked`) now marks the hook: set at install, cleared only when `stream_end_job` unhooks from the top of the chain, so the handler stays a pass-through and is never installed twice. Apply after `tc_report_tool_state_sdcard`. |
+| `w5500_direct_pbuf_networking` | `networking/wiznet/enet.c`, `networking/wiznet/port/w5x00_lwip.c`, `.h` | submodule | Frames go straight between lwIP's pbufs and the W5500 instead of through a 1.5K transmit and a 1.6K receive staging buffer: 3.1K RAM and one copy per frame less. A frame that finds no free pbuf now waits in the chip. The W5500 gives its one socket 16K of receive buffer instead of 8K; `Src/w5x00_ll_driver.c` (committed) sets the same at start-up. Apply after `spi_contention_and_net_watchdog`. |
 
 Plus crash diagnostics (`Src/stm32f4xx_it.c` auto-reboot fault
 handlers + `Src/my_plugin.c` `$I` extensions and `$CRASHCLR`) — these
@@ -54,12 +55,13 @@ git log --oneline | grep -E "SPI reliability|USB serial|Crash diag"
 # grbl submodule — planner.c should be modified
 git -C grbl status --short    # expect: " M planner.c"
 
-# networking submodule — three files modified
+# networking submodule — four files modified
 git -C networking status --short
 # expect:
 #  M websocketd.c
 #  M wiznet/enet.c
 #  M wiznet/port/w5x00_lwip.c
+#  M wiznet/port/w5x00_lwip.h
 ```
 
 ## How to re-apply submodule patches after an upstream sync
@@ -75,6 +77,7 @@ git -C grbl apply ../planner_jerk_rapids.patch
 # networking — just the submodule portions
 git -C networking apply ../websocket_pbuf_leak.patch
 git -C networking apply ../spi_contention_and_net_watchdog.patch  # only the wiznet/* hunks apply here
+git -C networking apply ../w5500_direct_pbuf_networking.patch
 ```
 
 The `.patch` files are documentary-style (rtk-formatted git diff,

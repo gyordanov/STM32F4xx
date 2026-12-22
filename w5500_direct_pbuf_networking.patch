@@ -1,0 +1,305 @@
+--- a/wiznet/enet.c
++++ b/wiznet/enet.c
+@@ -89,6 +89,9 @@
+ 
+ static uint8_t enet_stall_count = 0;
+ 
++// Length of a received frame still in the W5500, waiting for a free pbuf.
++static uint16_t rx_pending = 0;
++
+ // Consecutive bad VERSIONR reads, one per link_check interval
+ // (LINK_CHECK_INTERVAL, 200 ms default), before the W5500 is reset.
+ #ifndef ENET_STALL_THRESHOLD
+@@ -348,48 +351,40 @@
+ 
+ static void enet_process (void *data)
+ {
+-    static struct {
+-        uint16_t len;
+-        uint8_t data[ETHERNET_MTU + 100];
+-    } packet = {0};
+-
+     if(irq_lock)
+         return;
+ 
+     irq_lock = true;
+     sockint_kind irq = 0;
+ 
+-    if((ctlsocket(SOCKET_MACRAW, CS_GET_INTERRUPT, &irq) == SOCK_OK) || packet.len) {
++    if((ctlsocket(SOCKET_MACRAW, CS_GET_INTERRUPT, &irq) == SOCK_OK) || rx_pending) {
+ 
+-        if(packet.len || (irq & SIK_RECEIVED)) {
++        if(rx_pending || (irq & SIK_RECEIVED)) {
+ 
+             struct pbuf *p = NULL;
+ 
+-            while(true) {
+-
+-                if(packet.len == 0)
+-                    packet.len = recv_lwip(SOCKET_MACRAW, packet.data, sizeof(packet.data));
+-
+-                if(packet.len) {
++            while(rx_pending || (rx_pending = recv_lwip_len(SOCKET_MACRAW))) {
+ 
+-                    if((p = pbuf_alloc(PBUF_RAW, packet.len, PBUF_POOL))) {
++                if(rx_pending > ETHERNET_MTU + 100) { // Not a frame we can take
++                    recv_lwip_drop(SOCKET_MACRAW, rx_pending);
++                    rx_pending = 0;
++                    break;
++                }
+ 
+-                        pbuf_take(p, packet.data, packet.len);
+-                        packet.len = 0;
++                if((p = pbuf_alloc(PBUF_RAW, rx_pending, PBUF_POOL)) == NULL)
++                    break;
+ 
+-                        LINK_STATS_INC(link.recv);
++                recv_lwip_data(SOCKET_MACRAW, p);
++                rx_pending = 0;
+ 
+-                        if(netif_default->input(p, netif_default) != ERR_OK)
+-                            pbuf_free(p);
++                LINK_STATS_INC(link.recv);
+ 
+-                    } else
+-                        break;
+-                } else
+-                    break;
++                if(netif_default->input(p, netif_default) != ERR_OK)
++                    pbuf_free(p);
+             }
+         }
+ 
+-        if(packet.len) {
++        if(rx_pending) {
+             task_delete(enet_process, NULL);
+             task_add_delayed(enet_process, NULL, 2);
+         }
+@@ -462,7 +457,7 @@
+     wizchip_reset();
+ 
+     // Re-init W5500 registers
+-    uint8_t memsize[2][8] = {{8, 0, 0, 0, 0, 0, 0, 0}, {8, 0, 0, 0, 0, 0, 0, 0}};
++    uint8_t memsize[2][8] = {{8, 0, 0, 0, 0, 0, 0, 0}, {16, 0, 0, 0, 0, 0, 0, 0}};
+     ctlwizchip(CW_INIT_WIZCHIP, (void *)memsize);
+ 
+     // Restore MAC and open MACRAW socket
+@@ -475,8 +470,9 @@
+     // Re-register W5500 interrupt
+     wizchip_gpio_interrupt_initialize(SOCKET_MACRAW, irq_handler);
+ 
+-    // Reset watchdog counter
++    // Reset watchdog counter, and forget a frame that went with the chip's buffer
+     enet_stall_count = 0;
++    rx_pending = 0;
+ 
+     irq_lock = false;
+ 
+--- a/wiznet/port/w5x00_lwip.c
++++ b/wiznet/port/w5x00_lwip.c
+@@ -43,7 +43,6 @@
+  */
+ uint8_t mac[6] = {0x00, 0x08, 0xDC, 0x12, 0x34, 0x56};
+ 
+-static uint8_t tx_frame[1542];
+ //static const uint32_t ethernet_polynomial_le = 0xedb88320U;
+ 
+ /**
+@@ -51,19 +50,38 @@
+  * Functions
+  * ----------------------------------------------------------------------------------------------------
+  */
+-int32_t send_lwip(uint8_t sn, uint8_t *buf, uint16_t len)
++int32_t send_lwip(uint8_t sn, struct pbuf *p)
+ {
+-//    uint8_t tmp = 0;
+-    uint16_t freesize = 0;
++    static const uint8_t padding[ETHERNET_MIN_FRAME] = {0};
++
++    uint16_t len = p->tot_len, ptr, start;
+     uint32_t deadline;
+ 
+-    /*tmp =*/ getSn_SR(sn);
++    if (len > getSn_TxMAX(sn))
++        return -1;
++
++    // The pieces go to consecutive addresses in the chip's buffer and the write pointer is
++    // moved once, after the last: it reads back unchanged until the SEND command is given.
++    start = ptr = getSn_TX_WR(sn);
++
++    for (struct pbuf *q = p; q != NULL; q = q->next)
++    {
++        if (q->len)
++            WIZCHIP_WRITE_BUF(((uint32_t)ptr << 8) + (WIZCHIP_TXBUF_BLOCK(sn) << 3), (uint8_t *)q->payload, q->len);
++
++        ptr += q->len;
++
++        if (q->len == q->tot_len)
++            break;
++    }
+ 
+-    freesize = getSn_TxMAX(sn);
+-    if (len > freesize)
+-        len = freesize; // check size not to exceed MAX size.
++    if (len < ETHERNET_MIN_FRAME)
++    {
++        WIZCHIP_WRITE_BUF(((uint32_t)ptr << 8) + (WIZCHIP_TXBUF_BLOCK(sn) << 3), (uint8_t *)padding, ETHERNET_MIN_FRAME - len);
++        len = ETHERNET_MIN_FRAME;
++    }
+ 
+-    wiz_send_data(sn, buf, len);
++    setSn_TX_WR(sn, (uint16_t)(start + len));
+     setSn_CR(sn, Sn_CR_SEND);
+ 
+     deadline = hal.get_elapsed_ticks() + WIZCHIP_SEND_TIMEOUT_MS;
+@@ -94,64 +112,50 @@
+     return (int32_t)len;
+ }
+ 
+-int32_t recv_lwip(uint8_t sn, uint8_t *buf, uint16_t len)
++uint16_t recv_lwip_len(uint8_t sn)
+ {
+     uint8_t head[2];
+-    uint16_t pack_len = 0;
++    uint16_t pack_len;
+ 
+-    pack_len = getSn_RX_RSR(sn);
++    if (getSn_RX_RSR(sn) == 0)
++        return 0;
+ 
+-    if (pack_len > 0)
+-    {
+-        wiz_recv_data(sn, head, 2);
+-        setSn_CR(sn, Sn_CR_RECV);
++    wiz_recv_data(sn, head, 2);
++    setSn_CR(sn, Sn_CR_RECV);
+ 
+-        // byte size of data packet (2byte)
+-        pack_len = head[0];
+-        pack_len = (pack_len << 8) + head[1];
+-        pack_len -= 2;
++    // The chip's 2-byte length counts itself
++    pack_len = ((uint16_t)head[0] << 8) + head[1];
+ 
+-        if (pack_len > len)
+-        {
+-            // Packet is bigger than buffer - drop the packet
+-            wiz_recv_ignore(sn, pack_len);
+-            setSn_CR(sn, Sn_CR_RECV);
+-            return 0;
+-        }
+-
+-        wiz_recv_data(sn, buf, pack_len); // data copy
+-        setSn_CR(sn, Sn_CR_RECV);
+-    }
+-
+-    return (int32_t)pack_len;
++    return pack_len - 2;
+ }
+ 
+-err_t netif_output(struct netif *netif, struct pbuf *p)
++void recv_lwip_data(uint8_t sn, struct pbuf *p)
+ {
+-//    uint32_t send_len = 0;
+-    uint32_t tot_len = 0;
++    uint16_t ptr = getSn_RX_RD(sn);
+ 
+     for (struct pbuf *q = p; q != NULL; q = q->next)
+     {
+-        memcpy(tx_frame + tot_len, q->payload, q->len);
++        WIZCHIP_READ_BUF(((uint32_t)ptr << 8) + (WIZCHIP_RXBUF_BLOCK(sn) << 3), (uint8_t *)q->payload, q->len);
+ 
+-        tot_len += q->len;
++        ptr += q->len;
+ 
+         if (q->len == q->tot_len)
+-        {
+             break;
+-        }
+     }
+ 
+-    if (tot_len < 60) {
+-        // pad
+-        memset(tx_frame + tot_len, 0, 60 - tot_len);
+-        tot_len = 60;
+-    }
++    setSn_RX_RD(sn, ptr);
++    setSn_CR(sn, Sn_CR_RECV);
++}
+ 
+-/*    uint32_t crc = ethernet_frame_crc(tx_frame, tot_len);
++void recv_lwip_drop(uint8_t sn, uint16_t len)
++{
++    wiz_recv_ignore(sn, len);
++    setSn_CR(sn, Sn_CR_RECV);
++}
+ 
+-    send_len = */ send_lwip(0, tx_frame, tot_len);
++err_t netif_output(struct netif *netif, struct pbuf *p)
++{
++    send_lwip(0, p);
+ 
+     return ERR_OK;
+ }
+--- a/wiznet/port/w5x00_lwip.h
++++ b/wiznet/port/w5x00_lwip.h
+@@ -21,6 +21,7 @@
+  */
+ /* LWIP */
+ #define ETHERNET_MTU 1500
++#define ETHERNET_MIN_FRAME 60 // without the FCS
+ 
+ /**
+  * ----------------------------------------------------------------------------------------------------
+@@ -36,26 +37,40 @@
+ /*! \brief send an ethernet packet
+  *  \ingroup w5x00_lwip
+  *
+- *  It is used to send outgoing data to the socket.
++ *  Copies the pbuf chain straight into the chip's buffer, pads short frames and sends.
+  *
+  *  \param sn socket number
+- *  \param buf a pointer to the data to send
+- *  \param len the length of data in packet
+- *  \return he sent data size
++ *  \param p the packet
++ *  \return the sent data size, -1 on failure
+  */
+-int32_t send_lwip(uint8_t sn, uint8_t *buf, uint16_t len);
++int32_t send_lwip(uint8_t sn, struct pbuf *p);
+ 
+-/*! \brief read an ethernet packet
++/*! \brief get the length of the next received ethernet packet
+  *  \ingroup w5x00_lwip
+  *
+- *  It is used to read incoming data from the socket.
++ *  Consumes the length: follow a non-zero result with one call of recv_lwip_data() or
++ *  recv_lwip_drop() before calling this again. The packet can stay in the chip meanwhile.
+  *
+  *  \param sn socket number
+- *  \param buf a pointer buffer to read incoming data
+- *  \param len the length of the data in the packet
+- *  \return the real received data size
++ *  \return the length, 0 if there is no packet
+  */
+-int32_t recv_lwip(uint8_t sn, uint8_t *buf, uint16_t len);
++uint16_t recv_lwip_len(uint8_t sn);
++
++/*! \brief read the packet recv_lwip_len() returned the length of
++ *  \ingroup w5x00_lwip
++ *
++ *  \param sn socket number
++ *  \param p a pbuf (chain) of exactly that length
++ */
++void recv_lwip_data(uint8_t sn, struct pbuf *p);
++
++/*! \brief skip the packet recv_lwip_len() returned the length of
++ *  \ingroup w5x00_lwip
++ *
++ *  \param sn socket number
++ *  \param len the length
++ */
++void recv_lwip_drop(uint8_t sn, uint16_t len);
+ 
+ /*! \brief callback function
+  *  \ingroup w5x00_lwip

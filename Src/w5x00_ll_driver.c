@@ -148,7 +148,8 @@ wizchip_init_err_t wizchip_initialize (void)
 #if (_WIZCHIP_ == W5100S)
     uint8_t memsize[2][4] = {{8, 0, 0, 0}, {8, 0, 0, 0}};
 #elif (_WIZCHIP_ == W5500)
-    uint8_t memsize[2][8] = {{8, 0, 0, 0, 0, 0, 0, 0}, {8, 0, 0, 0, 0, 0, 0, 0}};
+    // One socket in use: it can have all of the chip's 16K receive buffer. enet_restart() sets the same.
+    uint8_t memsize[2][8] = {{8, 0, 0, 0, 0, 0, 0, 0}, {16, 0, 0, 0, 0, 0, 0, 0}};
 #endif
 
     if(ctlwizchip(CW_INIT_WIZCHIP, (void *)memsize) == -1)

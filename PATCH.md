@@ -137,6 +137,13 @@ git apply --check --include=networking/wiznet/enet.c --include=networking/wiznet
 git apply --include=networking/wiznet/enet.c --include=networking/wiznet/port/w5x00_lwip.c spi_contention_and_net_watchdog.patch
 ```
 
+Direct W5500 frame transfers, generated on top of the `networking/` portion above:
+
+```bash
+git -C networking apply --check ../w5500_direct_pbuf_networking.patch
+git -C networking apply ../w5500_direct_pbuf_networking.patch
+```
+
 ## What the patches change
 
 | Area | Summary |
@@ -156,6 +163,9 @@ git apply --include=networking/wiznet/enet.c --include=networking/wiznet/port/w5
 | RAM file system reset | No local patch since the 2026-12 base: upstream `62f25d4` clears the RAM file list head in `fs_reset()`. |
 | SD second job | `sdcard_line_number_hook_once_sdcard`: a second `$F=` in the same boot no longer hangs when the first file macro of the boot (`tc.macro`, `G65 P<n>`, O-call) ran inside an SD job. `stream_file()` tracked its `on_line_number_assigned` hook by a NULL saved pointer, which is also the legitimate saved value; once `grbl/stream_file.c` had chained on top, the next job installed the SD handler a second time and the chain became a cycle (endless loop on the first line-number call). A `line_number_hooked` flag now marks the hook, as `stream_changed_hooked` does for `on_stream_changed`: the SD handler stays chained as a pass-through and is installed only once. |
 | Heap/stack bound | `Src/sysmem.c`, `Src/driver.c`, `Src/my_plugin.c`, `Src/main.c` (not a patch file): `_sbrk` never grows the heap past `_estack` - 4096 (`STACK_RESERVE`), besides the old current-SP check; `[FREE MEMORY:]` counts against that bound. `main()` paints the heap/stack gap once before `grbl_enter()`, and `$I` adds `[MEM:heap=<bytes above _end> stack=<deepest stack use> gap=<untouched bytes between them>]`. |
+| Hardware FPU | `flexi_hardfloat.py` in `[env:flexi]` `extra_scripts` (not a patch file): `-mfpu=fpv4-sp-d16 -mfloat-abi=hard` for compiler and linker. PlatformIO passes neither, so all float maths was software before. |
+| W5500 SPI DMA | `Src/w5x00_ll_driver.c` (not a patch file): transfers of `WIZCHIP_DMA_MIN_LEN` (32) bytes and up use DMA; shorter ones stay byte by byte. |
+| W5500 frame buffers | `w5500_direct_pbuf_networking`: frames move directly between lwIP pbufs and the chip, no staging buffers (3.1K RAM), and the chip's receive buffer is 16K instead of 8K. |
 
 ## Hardcoded assumptions
 
