@@ -2,6 +2,7 @@
 # flexi_script.py puts it in the .uf2 file's name.
 #   branch@commit   '+' after the commit: the main repo has uncommitted changes
 #   mods-xxxxxx     hash of the local edits inside the submodules, which no commit records
+#   the environment's custom_version_suffix, if it has one
 import hashlib
 import os
 import re
@@ -30,6 +31,9 @@ for line in git("config", "-f", ".gitmodules", "--get-regexp", "path").decode().
                     cwd=os.path.join(root, line.split()[1])))
 
 version = "%s@%s mods-%s" % (branch, commit, mods.hexdigest()[:6])
+suffix = env.GetProjectOption("custom_version_suffix", "")
+if suffix:
+    version += " " + suffix
 env["FLEXI_VERSION"] = re.sub(r"[^A-Za-z0-9._+-]+", "-", version)
 
 # A header, not a -D: only the file that includes it is rebuilt when the version changes.
