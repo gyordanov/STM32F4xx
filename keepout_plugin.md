@@ -1,4 +1,4 @@
-# Keep-out zones plugin (0.03)
+# Keep-out zones plugin (0.04)
 
 `Src/keepout.c` + `Src/keepout_geom.h`, enabled by `-D KEEPOUT_ENABLE=1` in `[env:flexi]`,
 initialised from `my_plugin_init()`. No grblHAL core changes.
@@ -55,6 +55,29 @@ Besides the zones they hold every number `tc.macro` uses, which reads them with 
   A jog that would lower Z inside a zone does not move. With `$40=0` a jog into a zone is rejected (error 15).
 - Probing moves with `$65` probe soft limits get the probe target clipped by the core only; the zone check
   happens in the line check, so a probe move into a zone alarms instead of being clipped.
+
+## Homing
+
+X homes across the towers and the dock, so before any homing cycle with X in it (`$H`, `$HX`) Y is moved behind both
+job zones: to the larger of `$940` and `$945`, plus 5 mm and the pull-off. If X and Y share a cycle, X is homed first.
+Logic in `Src/keepout_home.h`, tested on the PC by `sh test/keepout_home/run.sh`.
+
+Both Y switches are on one input, so the direction of the move tells which one was hit:
+
+| At the start | What happens |
+|---|---|
+| Y homed, behind the zones | no Y move |
+| Y homed, not behind the zones | moves only as far as needed |
+| Y not homed | moves the full distance |
+| back switch hit on the way | stops, backs off until it releases plus the pull-off, then X homes |
+| a Y switch already pressed, Y not homed | refused with alarm 12: unlock and jog off the switch first |
+
+- A switch signal that is gone when the move has stopped is taken for noise: alarm 18. One that does not release within
+  10 mm: alarm 8.
+- Runs whatever `M101`, `$20` or `$KO` say. Needs Y homing to its low end with Y0 there (`$23`, `$22` force origin),
+  otherwise homing is unchanged.
+- "Homed" is not believed when `$22` keeps the homed state on reset. It cannot notice an axis pushed by hand.
+- Not covered: `$HY` alone on a pressed back switch. The core takes it for the front switch before the plugin is asked.
 
 ## M101 (zone mode for the tool-change macro)
 

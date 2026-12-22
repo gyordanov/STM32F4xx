@@ -24,7 +24,13 @@
 #include "grbl/state_machine.h"
 #include "grbl/nuts_bolts.h"
 
+#include "grbl/machine_limits.h"
+#include "grbl/motion_control.h"
+#include "grbl/protocol.h"
+#include "grbl/stepper.h"
+
 #include "keepout_geom.h"
+#include "keepout_home.h"
 
 #include "grbl/settings.h"
 #include "grbl/nvs_buffer.h"
@@ -64,6 +70,10 @@ static on_program_completed_ptr prev_on_program_completed;
 static on_file_end_ptr prev_on_file_end;
 static on_report_options_ptr prev_on_report_options;
 static on_unknown_sys_command_ptr prev_on_unknown_sys_command;
+#ifndef KINEMATICS_API
+static home_machine_ptr prev_home_machine;
+static bool y_known = false;                // Y position could be trusted when homing was started
+#endif
 
 static void close_zones (void)
 {
@@ -279,6 +289,12 @@ static void ko_on_state_change (sys_state_t state)
     if(state & (STATE_ALARM|STATE_ESTOP))
         close_zones();
 
+#ifndef KINEMATICS_API
+    // The core clears the homed flags right after this. With $22 set to keep them on reset they prove nothing.
+    if(state == STATE_HOMING)
+        y_known = sys.homed.y && !settings.homing.flags.keep_on_reset;
+#endif
+
     if(prev_on_state_change)
         prev_on_state_change(state);
 }
@@ -372,7 +388,7 @@ static void ko_on_report_options (bool newopt)
         prev_on_report_options(newopt);
 
     if(!newopt)
-        report_plugin("Keepout zones", "0.03");
+        report_plugin("Keepout zones", "0.04");
 }
 
 /* ==================== RapidChange settings $900-$947 ====================
@@ -668,9 +684,147 @@ static void rc_settings_init (void)
         task_run_on_startup(report_warning, "Keepout: no NVS space, RapidChange settings unavailable, default zones active");
 }
 
+#ifndef KINEMATICS_API
+
+static bool home_y_pressed (void)
+{
+    home_signals_t signals = hal.homing.get_state();
+
+    return signals.a.y || signals.b.y;
+}
+
+// As limits_pull_off() in the core, but ends early on the switch condition.
+static bool home_y_move (float distance, ko_home_stop_t stop, float *moved)
+{
+    bool ok = true;
+    int32_t start = sys.position[Y_AXIS];
+    rt_exec_t rt_exec;
+    coord_data_t target;
+    plan_line_data_t plan_data;
+
+    *moved = 0.0f;
+
+    plan_data_init(&plan_data);
+    plan_data.condition.system_motion = On;
+    plan_data.condition.no_feed_override = On;
+    plan_data.condition.coolant = gc_state.modal.coolant;
+    plan_data.line_number = DEFAULT_HOMING_CYCLE_LINE_NUMBER;
+    plan_data.feed_rate = hal.homing.get_feedrate((axes_signals_t){Y_AXIS_BIT}, HomingMode_Seek);
+
+    system_convert_array_steps_to_mpos(target.values, sys.position);
+    target.values[Y_AXIS] += distance;
+
+    if(!plan_buffer_line(target.values, &plan_data))
+        return true; // shorter than a step
+
+    sys.step_control.flags = 0;
+    sys.step_control.execute_sys_motion = On;
+    sys.homing_axis_lock.mask = Y_AXIS_BIT;
+
+    st_prep_buffer();
+    st_wake_up();
+
+    while(true) {
+
+        if(stop != KO_StopNever && home_y_pressed() == (stop == KO_StopPressed)) {
+            sys.homing_axis_lock.mask = 0;
+            break;
+        }
+
+        st_prep_buffer();
+
+        rt_exec = sys.rt_exec_state;
+
+        if(rt_exec & (EXEC_SAFETY_DOOR|EXEC_RESET)) {
+            system_set_exec_alarm(rt_exec & EXEC_RESET ? Alarm_HomingFailReset : Alarm_HomingFailDoor);
+            mc_reset();
+            protocol_execute_realtime();
+            ok = false;
+            break;
+        }
+
+        if(rt_exec & EXEC_CYCLE_COMPLETE)
+            break;
+
+        if((rt_exec & EXEC_STATUS_REPORT) && settings.status_report.when_homing) {
+            system_clear_exec_state_flag(EXEC_STATUS_REPORT);
+            report_realtime_status(hal.stream.write_all, &hal.stream.report);
+        }
+
+        task_execute(false);
+    }
+
+    if(ok) {
+        st_reset();
+        system_clear_exec_state_flag(EXEC_CYCLE_COMPLETE);
+        sys.step_control.flags = 0;
+        hal.delay_ms(settings.homing.debounce_delay, NULL);
+        *moved = fabsf((float)(sys.position[Y_AXIS] - start) / settings.axis[Y_AXIS].steps_per_mm);
+    }
+
+    return ok;
+}
+
+// X sweeps across the towers and the probe dock on its way home, so get Y behind them first.
+static bool ko_home_machine (axes_signals_t cycle, axes_signals_t auto_square)
+{
+    static const ko_home_io_t io = { .pressed = home_y_pressed, .move = home_y_move };
+
+    // Zone positions only make sense with Y homing to machine Y0, positive space.
+    if(!cycle.x || !settings.homing.dir_mask.y || !settings.homing.flags.force_set_origin)
+        return prev_home_machine(cycle, auto_square);
+
+    ko_home_result_t result;
+    axes_signals_t first = cycle, last = {0}, square = auto_square, moving = cycle;
+    ko_home_y_t y = {
+        .known = y_known,
+        .y = (float)sys.position[Y_AXIS] / settings.axis[Y_AXIS].steps_per_mm,
+        .travel = fabsf(settings.axis[Y_AXIS].max_travel),
+        .pulloff = limits_homing_pulloff(NULL)->values[Y_AXIS]
+    };
+
+    // An unknown start can be as far below Y0 as the front switch is.
+    y.clear = max(job_zones[0].max[Y_AXIS], job_zones[1].max[Y_AXIS]) + KO_HOME_MARGIN + y.pulloff;
+
+    moving.y = On;
+    hal.limits.enable(settings.limits.flags.hard_enabled, moving);  // a Y switch hit is not a hard limit here
+    result = ko_home_clear_y(&io, &y);
+
+    if(result != KO_HomeOk) {
+        if(result != KO_HomeAborted) {
+            report_message(result == KO_HomeAmbiguous
+                            ? "Homing: Y switch is pressed, front or back unknown - move Y off it first"
+                            : (result == KO_HomeStuck ? "Homing: Y switch does not release" : "Homing: false Y switch signal"), Message_Warning);
+            system_set_exec_alarm(result == KO_HomeAmbiguous ? Alarm_LimitsEngaged : (result == KO_HomeStuck ? Alarm_FailPulloff : Alarm_HomingFail));
+            mc_reset();
+            protocol_execute_realtime();
+        }
+        return false;
+    }
+
+    hal.limits.enable(settings.limits.flags.hard_enabled, cycle);
+
+    // Homed together, Y would come back into the zones while X is still crossing them.
+    if(cycle.y) {
+        first.y = Off;
+        last.y = On;
+        square.mask &= first.mask;
+        auto_square.mask &= last.mask;
+    }
+
+    return prev_home_machine(first, square) && (!last.mask || prev_home_machine(last, auto_square));
+}
+
+#endif // KINEMATICS_API
+
 void keepout_init (void)
 {
     rc_settings_init();
+
+#ifndef KINEMATICS_API
+    prev_home_machine = grbl.home_machine;
+    grbl.home_machine = ko_home_machine;
+#endif
 
     prev_check_travel_limits = grbl.check_travel_limits;
     grbl.check_travel_limits = ko_check_travel_limits;
