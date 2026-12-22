@@ -16,6 +16,12 @@
 #include "main.h"
 #include "crash_log.h"
 
+#if defined(__has_include)
+#if __has_include("flexi_version.h")
+#include "flexi_version.h" // Written by flexi_version.py
+#endif
+#endif
+
 // From spi.c — SPI timeout diagnostic counter
 extern volatile uint32_t spi_timeout_count;
 // From sysmem.c
@@ -123,6 +129,9 @@ static void report_options (bool newopt)
 
     if(!newopt) {
         report_plugin("SD Pause", "0.02");
+#ifdef FLEXI_VERSION
+        hal.stream.write("[BUILD:" FLEXI_VERSION "]" ASCII_EOL);
+#endif
         hal.stream.write("[SPI TIMEOUTS:");
         hal.stream.write(uitoa(spi_timeout_count));
         hal.stream.write("]" ASCII_EOL);
