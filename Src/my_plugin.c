@@ -158,6 +158,14 @@ static void report_options (bool newopt)
         hal.stream.write(uitoa(gap));
         hal.stream.write("]" ASCII_EOL);
 
+        hal.stream.write("[MOTION FEED:longest gap=");
+        hal.stream.write(uitoa(st_feed_stats.max_gap_ms));
+        hal.stream.write("ms of ");
+        hal.stream.write(uitoa(SEGMENT_BUFFER_SIZE * 1000 / ACCELERATION_TICKS_PER_SECOND));
+        hal.stream.write(" ran dry=");
+        hal.stream.write(uitoa(st_feed_stats.starved));
+        hal.stream.write("]" ASCII_EOL);
+
         // Report last reset cause + last crash from backup SRAM
         volatile uint32_t *log = CRASH_LOG_BASE;
         report_reset_cause(log[CRASH_W_RESET_CSR]);

@@ -1,0 +1,37 @@
+diff --git a/httpd.c b/httpd.c
+--- a/httpd.c
++++ b/httpd.c
+@@ -1437,29 +1437,11 @@
+  */
+ FLASHMEM static vfs_file_t *http_get_404_file (http_state_t *hs, const char **uri)
+ {
+-    vfs_file_t *file;
++    // Always the built-in page: looking for /404.html, /404.htm and /404.shtml as well took three more searches of
++    // the SD card's root directory for every missing file, with the controller's main loop waiting.
++    *uri = NULL;
+ 
+-    *uri = "/404.html";
+-    if ((file = vfs_open(*uri, "r")) == NULL) {
+-        /* 404.html doesn't exist. Try 404.htm instead. */
+-        *uri = "/404.htm";
+-        file = vfs_open(*uri, "r");
+-    }
+-
+-    if (file == NULL) {
+-        /* 404.htm doesn't exist either. Try 404.shtml instead. */
+-        *uri = "/404.shtml";
+-        file = vfs_open(*uri, "r");
+-    }
+-
+-    if (file == NULL) {
+-        /* 404.htm doesn't exist either. Indicate to the caller that it should
+-        * send back a default 404 page.
+-        */
+-        *uri = NULL;
+-    }
+-
+-    return file;
++    return NULL;
+ }
+ 
+ FLASHMEM static err_t http_handle_post_finished (http_state_t *hs)

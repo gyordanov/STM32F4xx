@@ -26,6 +26,7 @@
 #include "diskio.h"
 
 #include "grbl/task.h"
+#include "grbl/state_machine.h"
 
 #ifndef SDCARD_USE_DMA
 #define SDCARD_USE_DMA 1
@@ -117,6 +118,18 @@ void rcvr_spi_m (BYTE *dst)
 #endif
 
 /*-----------------------------------------------------------------------*/
+/* Keep the step segment buffer filled: it lasts 150 ms, and a directory */
+/* search or a slow card can take longer                                 */
+/*-----------------------------------------------------------------------*/
+
+static
+void feed_motion (void)
+{
+    if(!sys.abort && (state_get() & (STATE_CYCLE|STATE_HOLD|STATE_SAFETY_DOOR|STATE_HOMING|STATE_SLEEP|STATE_JOG)))
+        st_prep_buffer();
+}
+
+/*-----------------------------------------------------------------------*/
 /* Wait for card ready                                                   */
 /*-----------------------------------------------------------------------*/
 
@@ -128,9 +141,10 @@ BYTE wait_ready (void)
 
     Timer2 = 50;    /* Wait for ready in timeout of 500ms */
     rcvr_spi();
-    do
+    do {
+        feed_motion();
         res = rcvr_spi();
-    while ((res != 0xFF) && Timer2);
+    } while ((res != 0xFF) && Timer2);
 
     return res;
 }
@@ -236,6 +250,7 @@ BOOL rcvr_datablock (
 
     Timer1 = 100;
     do {                            /* Wait for data packet in timeout of 100ms */
+        feed_motion();
         token = rcvr_spi();
     } while ((token == 0xFF) && Timer1);
     if(token != 0xFE) return FALSE;    /* If not valid data token, retutn with error */

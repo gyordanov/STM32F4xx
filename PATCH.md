@@ -146,6 +146,15 @@ git -C networking apply --check ../websocket_freeze_and_overflow.patch
 git -C networking apply ../websocket_freeze_and_overflow.patch
 ```
 
+Motion kept fed while the SD card is waited for, on top of the above (the root part is in `Src/diskio.c`, `Src/w5500_tcp.c` and `Src/my_plugin.c`):
+
+```bash
+git -C grbl apply --check ../motion_feed_grbl.patch
+git -C grbl apply ../motion_feed_grbl.patch
+git -C networking apply --check ../http_404_without_search_networking.patch
+git -C networking apply ../http_404_without_search_networking.patch
+```
+
 ## What the patches change
 
 | Area | Summary |
@@ -162,6 +171,7 @@ git -C networking apply ../websocket_freeze_and_overflow.patch
 | Tool-change status | `tc_report_tool_state_grbl` + `tc_report_tool_state_sdcard`: while an M6 is in progress the realtime report shows `Tool` instead of `Idle`/`Run`, for the built-in tool change (`gc_state.flags.tool_change`) and for `tc.macro` (new `sys.tool_change_macro`, set when the macro tool-change hook starts `tc.macro`, cleared when that macro leaves the stack: M99, EOF, error, reset/stop). During a `tc.macro` M6 the `$G` parser state also shows ` M6` and the realtime `|A:` field carries `T`, as for the built-in tool change. Report-only: the state machine, jogging, cycle-start and `0xA3` handling are unchanged, and Hold/Door/Alarm/Jog/Home keep their own text. `ts.macro`, `ps.macro` and plain `G65 P<n>` macros report normally. |
 | No-jerk profile | `planner_jerk_profile6`: `G187 P6` = 100% acceleration without S-curve for feed/probe moves (tool-change plunges); P1..P5 unchanged, cleared by `G187 [P1..P5]`, M2/M30 and reset. See `planner_jerk_profile6.md`. |
 | Keep-out zones | `Src/keepout.c` plugin (not a patch file; `-D KEEPOUT_ENABLE=1`): tower/probe-dock zones built from the RapidChange settings `$900`-`$947`, which also hold every `tc.macro` number; `M101 P0/P1` open/close, `M101 P2` tool-change body zones, `$KO` report. Moves Y behind the zones before X is homed. See `keepout_plugin.md`. |
+| Motion feed | A web request for a missing file kept the main loop in SD directory searches for longer than the step buffer lasts (150 ms): the motors stopped at speed and an M6 or job hung with motion still queued. `Src/diskio.c` now calls `st_prep_buffer()` while it waits for the card. `http_404_without_search_networking`: a 404 no longer searches the card for `/404.html`, `.htm` and `.shtml`. `Src/w5500_tcp.c`: while the machine is busy one HTTP connection is served every 20 ms, telnet and websocket are not held back. `motion_feed_grbl`: if the buffer still runs dry at speed with motion left, Alarm 3 with a message instead of a silent hang. `$I` shows `[MOTION FEED:longest gap=N ms of 150 ran dry=N]`. Tests: `test/motion_feed/run.sh`, `busy` in `test/w5500_sockets`. |
 | RAM file system reset | No local patch since the 2026-12 base: upstream `62f25d4` clears the RAM file list head in `fs_reset()`. |
 | SD second job | `sdcard_line_number_hook_once_sdcard`: a second `$F=` in the same boot no longer hangs when the first file macro of the boot (`tc.macro`, `G65 P<n>`, O-call) ran inside an SD job. `stream_file()` tracked its `on_line_number_assigned` hook by a NULL saved pointer, which is also the legitimate saved value; once `grbl/stream_file.c` had chained on top, the next job installed the SD handler a second time and the chain became a cycle (endless loop on the first line-number call). A `line_number_hooked` flag now marks the hook, as `stream_changed_hooked` does for `on_stream_changed`: the SD handler stays chained as a pass-through and is installed only once. |
 | Heap/stack bound | `Src/sysmem.c`, `Src/driver.c`, `Src/my_plugin.c`, `Src/main.c` (not a patch file): `_sbrk` never grows the heap past `_estack` - 4096 (`STACK_RESERVE`), besides the old current-SP check; `[FREE MEMORY:]` counts against that bound. `main()` paints the heap/stack gap once before `grbl_enter()`, and `$I` adds `[MEM:heap=<bytes above _end> stack=<deepest stack use> gap=<untouched bytes between them>]`. |

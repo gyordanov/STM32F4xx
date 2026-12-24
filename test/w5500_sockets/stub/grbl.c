@@ -12,7 +12,8 @@ settings_t settings;
 parser_state_t gc_state;
 const settings_restore_t settings_all = {0};
 
-sys_state_t state_get (void) { return STATE_IDLE; }
+sys_state_t machine_state = STATE_IDLE;
+sys_state_t state_get (void) { return machine_state; }
 uint8_t system_n_axis (void) { return 4; }
 status_code_t system_execute_line (char *line, stream_write_ptr write) { return Status_OK; }
 void mc_reset (void) {}

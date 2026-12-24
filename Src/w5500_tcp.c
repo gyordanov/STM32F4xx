@@ -38,6 +38,8 @@
 #include "socket.h"
 #include "w5500_tcp.h"
 
+#include "grbl/state_machine.h"
+
 #if _WIZCHIP_ != 5500
 #error "NET_W5500_SOCKETS needs a W5500"
 #endif
@@ -56,6 +58,7 @@
 #define FIN_WAIT_MS     1000    // our FIN is out: how long the peer may keep its side open
 #define ABORT_MS        20      // for the FIN that stands in for a RST to get out
 #define IDLE_MS         100     // a kept-alive connection this idle may be closed to have a socket listening
+#define HTTP_BUSY_MS    20      // machine busy: one HTTP connection is served, then none for this long
 #define KEEPALIVE_5S    2       // x 5 s without traffic, then the chip checks that the peer is there
 #define WS_RESERVE      256     // room only tcp_write() knows of: websocketd drops a pong or short frame that does not fit
 #define RETRIES         5       // retransmissions, 200 ms doubling: a dead peer is noticed in about 13 s
@@ -593,6 +596,44 @@ static void streams_first (void)
     }
 }
 
+static bool wants_service (conn_t *c, uint8_t sir)
+{
+    return (sir & (1 << c->sn)) || c->unsent || c->inflight || c->acked || c->state > Conn_Open ||
+            (c->state == Conn_Closed && listener_of(c->service)) ||
+            (c->state == Conn_Open && c->rx_look && c->unrecved == 0);
+}
+
+// A web page may take its time while the machine works: one step of one request, reading or writing the SD card for a
+// few ms, then a pause. Returns the connection to serve in this poll, NULL for none. Telnet and websocket are not held
+// back, they carry the commands that stop the machine.
+static conn_t *http_turn (uint8_t sir, bool house)
+{
+    static uint32_t t_last;
+    static uint_fast8_t last;
+
+    if(ms() - t_last < HTTP_BUSY_MS)
+        return NULL;
+
+    for(uint_fast8_t k = 1; k <= N_CONNS; k++) {
+
+        conn_t *c = &conns[(last + k) % N_CONNS];
+
+        if(c->service == NetSvc_Http && (house || wants_service(c, sir))) {
+            last = c - conns;
+            t_last = ms();
+            return c;
+        }
+    }
+
+    return NULL;
+}
+
+static bool machine_busy (void)
+{
+    return !(state_get() == STATE_IDLE || (state_get() & (STATE_ALARM|STATE_ESTOP|STATE_SLEEP|STATE_CHECK_MODE))) ||
+            sys.tool_change_macro;
+}
+
 void w5500_tcp_poll (bool link_up)
 {
     static uint32_t t_house, t_timer;
@@ -609,15 +650,16 @@ void w5500_tcp_poll (bool link_up)
     if(timer)
         t_timer = now;
 
+    bool busy = machine_busy();
+    conn_t *http = busy ? http_turn(sir, house) : NULL;
+
     for(uint_fast8_t i = 0; i < N_CONNS; i++) {
 
         conn_t *c = &conns[i];
 
         if(!link_up && (c->state == Conn_Closing || c->state == Conn_Fin))
             force_listen(c);
-        else if(house || (sir & (1 << c->sn)) || c->unsent || c->inflight || c->acked || c->state > Conn_Open ||
-                 (c->state == Conn_Closed && listener_of(c->service)) ||
-                 (c->state == Conn_Open && c->rx_look && c->unrecved == 0))
+        else if(busy && c->service == NetSvc_Http ? c == http : (house || wants_service(c, sir)))
             conn_service(c);
 
         if(link_up && ms() != t_streams) {

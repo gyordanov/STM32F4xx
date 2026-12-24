@@ -651,6 +651,45 @@ static void t_many (void)
     quiet();
 }
 
+extern sys_state_t machine_state;
+
+// While the machine works requests are served slowly, but all of them, and commands are not slowed down.
+static void t_busy (void)
+{
+    peer_t p[4];
+    unsigned left = 4;
+    bool done[4] = {0};
+
+    up();
+    uint32_t t = sim.now;
+    peer_t one = client(get_req("/big.bin", false));
+    sim_connect(&one, 80);
+    UNTIL(got(&one, 0, "/big.bin") && one.got_fin, 100000);
+    unsigned idle_ms = sim.now - t;
+    sim_peer_free(&one);
+    run(500);
+
+    machine_state = STATE_CYCLE;
+    t = sim.now;
+    for(int i = 0; i < 4; i++) {
+        p[i] = client(get_req("/big.bin", false));
+        sim_connect(&p[i], 80);
+    }
+    for(unsigned n = 0; left && n < 60000; n++) {
+        tick();
+        for(int i = 0; i < 4; i++) if(!done[i] && got(&p[i], 0, "/big.bin"))
+            done[i] = true, left--;
+    }
+    unsigned busy_ms = sim.now - t;
+    printf("    100 KB: %u ms idle; 4 x 100 KB: %u ms busy\n", idle_ms, busy_ms);
+    OK(left == 0 && busy_ms > 4 * 100 * 1024 / 4096 * 20);
+    run(5000);
+    for(int i = 0; i < 4; i++) sim_peer_free(&p[i]);
+    machine_state = STATE_IDLE;
+    run(1000);
+    quiet();
+}
+
 static void upload_one (size_t len, unsigned stall, unsigned rate, bool half_close)
 {
     memfile_t *src = card_put("/src", len, len);
@@ -2015,7 +2054,7 @@ static void alarm_hit (int sig) { static const char s[] = "hangs\n"; (void)!writ
 static const struct { const char *name; void (*fn)(void); } tests[] = {
 #define T(f) { #f, t_##f }
     T(dhcp), T(dhcp_renew), T(dhcp_replug), T(no_dhcp), T(static), T(settings), T(watchdog),
-    T(get_small), T(get_big), T(404), T(keepalive), T(many), T(upload), T(upload_cut), T(reset_mid), T(half_close),
+    T(get_small), T(get_big), T(404), T(keepalive), T(many), T(busy), T(upload), T(upload_cut), T(reset_mid), T(half_close),
     T(link_loss), T(telnet), T(telnet_idle), T(nested_output),
     T(raw_refuse), T(raw_close_unsent), T(raw_abort), T(raw_err),
     T(ws_handshake), T(ws_frames), T(ws_stream), T(ws_pong_full), T(ws_clients), T(ws_dead), T(ws_telnet), T(ws_takeover_blocked),

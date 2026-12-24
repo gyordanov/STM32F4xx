@@ -1,0 +1,121 @@
+diff --git a/stepper.c b/stepper.c
+--- a/stepper.c
++++ b/stepper.c
+@@ -27,6 +27,9 @@
+ 
+ #include "hal.h"
+ #include "protocol.h"
++#include "motion_control.h"
++#include "report.h"
++#include "task.h"
+ #include "state_machine.h"
+ 
+ //#define MINIMIZE_PROBE_OVERSHOOT
+@@ -52,6 +55,13 @@
+ 
+ static bool stepping = false;
+ 
++#define ST_STARVED_MIN_SPEED 1.0f // mm/min, a planned stop ends at 0 give or take rounding
++
++static float exec_rate = 0.0f; // Speed at the end of the segment last handed to the motors (mm/min)
++static volatile uint32_t prep_ms = 0; // When st_prep_buffer() last ran
++static volatile bool all_prepped = true; // The segment buffer holds all there was to do, however fast it ends
++st_feed_stats_t st_feed_stats = {0};
++
+ // Holds the planner block Bresenham algorithm execution data for the segments in the segment
+ // buffer. Normally, this buffer is partially in-use, but, for the worst case scenario, it will
+ // never exceed the number of accessible stepper buffer segments (SEGMENT_BUFFER_SIZE-1).
+@@ -251,6 +261,19 @@
+     hal.stepper.wake_up();
+ }
+ 
++ISR_CODE static void ISR_FUNC(note_feed_gap)(void)
++{
++    uint32_t gap = hal.get_elapsed_ticks() - prep_ms;
++
++    if(gap > st_feed_stats.max_gap_ms)
++        st_feed_stats.max_gap_ms = gap;
++}
++
++static void report_starved (void *data)
++{
++    report_message("Motion buffer ran dry, position lost: home before continuing", Message_Warning);
++}
++
+ // Stepper shutdown
+ ISR_CODE void ISR_FUNC(st_go_idle)(void)
+ {
+@@ -494,6 +517,7 @@
+ 
+             // Initialize new step segment.
+             st.exec_segment = (segment_t *)segment_buffer.tail;
++            exec_rate = st.exec_segment->current_rate;
+ 
+             // Initialize step segment timing per step.
+             if(st.exec_segment->cycles_per_tick != cycles_per_tick)
+@@ -579,6 +603,16 @@
+             // Segment buffer empty. Shutdown.
+             st_go_idle();
+ 
++            // Out of segments at speed with motion left to prepare: the foreground was held up for longer than the
++            // buffer lasts. The motors stopped without decelerating and nothing would start the rest of the motion.
++            if(!all_prepped && exec_rate > ST_STARVED_MIN_SPEED && !sys.step_control.execute_hold &&
++                (pl_block || (!sys.step_control.execute_sys_motion && plan_get_current_block()))) {
++                st_feed_stats.starved++;
++                note_feed_gap();
++                mc_reset(); // Alarm 3, position lost
++                task_add_immediate(report_starved, NULL);
++            }
++
+             // Ensure pwm is set properly upon completion of rate-controlled motion.
+             if(st.exec_block && st.exec_block->dynamic_rpm && st.exec_block->spindle->cap.laser) {
+                 prep.current_spindle_rpm = 0.0f;
+@@ -889,6 +923,14 @@
+ */
+ void st_prep_buffer (void)
+ {
++    static bool moving = false;
++
++    if(moving && stepping)
++        note_feed_gap();
++
++    prep_ms = hal.get_elapsed_ticks();
++    moving = stepping;
++
+     // Block step prep buffer, while in a suspend state and there is no suspend motion to execute.
+     if (sys.step_control.end_motion)
+         return;
+@@ -1416,6 +1458,8 @@
+         prep_segment->current_rate = prep.current_speed;
+         prep_segment->ramp_type = prep.ramp_type;
+ 
++        all_prepped = false;
++
+         // Segment complete! Increment segment pointer, so stepper ISR can immediately execute it.
+         segment_buffer.head = segment_buffer.head->next;
+ 
+@@ -1447,6 +1491,7 @@
+                 }
+                 pl_block = NULL; // Set pointer to indicate check and load next planner block.
+                 plan_discard_current_block();
++                all_prepped = plan_get_current_block() == NULL;
+             }
+         }
+     }
+diff --git i/stepper.h w/stepper.h
+index 57a1c68..31261f2 100644
+--- i/stepper.h
++++ w/stepper.h
+@@ -163,4 +163,12 @@ offset_id_t st_get_offset_id (void);
+ axes_signals_t st_get_enable_out (void);
+ motion_mode_t st_get_motion_mode (void);
+ 
++// How well st_prep_buffer() keeps the step segment buffer filled.
++typedef struct {
++    uint32_t max_gap_ms;        // longest time between two calls while moving
++    volatile uint32_t starved;  // times the buffer ran dry in the middle of a motion
++} st_feed_stats_t;
++
++extern st_feed_stats_t st_feed_stats;
++
+ #endif
