@@ -91,11 +91,14 @@ static void setup (void)
 
 static coord_data_t target;
 
+static bool rapid;
+
 static void line (float x, float y, float feed)
 {
     plan_line_data_t pl;
     plan_data_init(&pl);
     pl.feed_rate = feed;
+    pl.condition.rapid_motion = rapid;
     pl.spindle.hal = &spindle;
     target.values[0] += x; target.values[1] += y;
     plan_buffer_line(target.values, &pl);
@@ -159,6 +162,31 @@ static double speed_at (double t0, double t1)
     return n / spmm / (t1 - t0);
 }
 
+// Smoothness from the positions every 10 ms: size of the acceleration and of its change, percentiles.
+#define SAMPLE 0.01
+static float (*pos_log)[2]; static int n_pos; static double t_pos;
+static void sample (void)
+{
+    while(now >= t_pos) {
+        if(n_pos < 3000000) { pos_log[n_pos][0] = sys.position[0] / spmm; pos_log[n_pos++][1] = sys.position[1] / spmm; }
+        t_pos += SAMPLE;
+    }
+}
+static int cmp (const void *a, const void *b) { float x = *(float *)a, y = *(float *)b; return x < y ? -1 : x > y; }
+static void smoothness (const char *name)
+{
+    float *a = malloc(n_pos * sizeof(float)), *j = malloc(n_pos * sizeof(float)); double px = 0, py = 0; int n = 0;
+    for(int i = 2; i < n_pos; i++) {
+        double x = (pos_log[i][0] - 2 * pos_log[i-1][0] + pos_log[i-2][0]) / SAMPLE / SAMPLE, y = (pos_log[i][1] - 2 * pos_log[i-1][1] + pos_log[i-2][1]) / SAMPLE / SAMPLE;
+        a[n] = hypot(x, y); j[n++] = hypot(x - px, y - py) / SAMPLE; px = x; py = y;
+    }
+    qsort(a, n, sizeof(float), cmp); qsort(j, n, sizeof(float), cmp);
+#define P(v, p) v[(int)((n - 1) * p)]
+    printf("%s: acceleration 90%% %.0f 99%% %.0f 99.9%% %.0f max %.0f mm/s^2; jerk 90%% %.0f 99%% %.0f 99.9%% %.0f max %.0f mm/s^3\n", name,
+           P(a, .9), P(a, .99), P(a, .999), a[n-1], P(j, .9), P(j, .99), P(j, .999), j[n-1]);
+    free(a); free(j); n_pos = 0; t_pos = 0;
+}
+
 // Hardest braking, mm/s^2, between neighbouring 10 ms windows, the standstill after the end included.
 static double braking (void)
 {
@@ -180,6 +208,28 @@ static void trace (float d, float feed)
     printf("%.3f mm F%.0f: %.3f s, ideal %.3f s; speed per 5 ms before the end:", d, feed, end, ideal(d, feed / 60));
     for(int k = 40; k > 0; k--) printf(" %.1f", speed_at(end - k * 0.005, end - (k - 1) * 0.005));
     printf("\n");
+}
+
+// Rapids at 6000 mm/min over distances up to 300 mm, with their acceleration measured from the steps.
+static void rapids (float a, bool check)
+{
+    double sum = 0, sum_ideal = 0, worst = 0, brake = 0, brake_sum = 0; int n = 0;
+
+    spmm = 640.24f; accel = a; jerk = 14000; rapid = true;
+    for(float d = 0.05f; d < 300; d *= 1.06f) {
+        setup(); memset(&target, 0, sizeof(target));
+        snprintf(what, sizeof(what), "rapid %.3f mm at %.0f", d, a);
+        line(d, 0, 100);
+        double t = go(), ti = ideal(d, 100), b = braking();
+        if(check) CHECK(b < 1.25 * a);
+        n++; sum += t; sum_ideal += ti; brake_sum += b; if(b > brake) brake = b; if(t - ti > worst) worst = t - ti;
+        if(check) { CHECK(sys.position[0] == lroundf(d * spmm)); CHECK(t - ti < 0.1 + 0.05 * ti); }
+    }
+    double t[4]; float ds[4] = { 5, 20, 100, 250 };
+    for(int i = 0; i < 4; i++) { setup(); memset(&target, 0, sizeof(target)); line(ds[i], 0, 100); t[i] = go(); }
+    printf("rapids at %.0f mm/s^2: %.1f s, ideal with jerk %.1f s, worst +%.2f s, braking hardest %.0f mean %.0f; 5/20/100/250 mm: %.3f %.3f %.3f %.3f s\n",
+           a, sum, sum_ideal, worst, brake, brake_sum / n, t[0], t[1], t[2], t[3]);
+    rapid = false;
 }
 
 // Paths of many moves, some with a feed hold and a resume or feed overrides on the way. Prints the total time.
@@ -268,7 +318,7 @@ static void gcode (const char *name)
         next:;
     }
     fclose(f);
-    spmm = 640.24f; accel = 700; jerk = 14000;
+    spmm = 640.24f; accel = getenv("ACCEL") ? atof(getenv("ACCEL")) : 700; jerk = 14000;
     setup(); memset(&target, 0, sizeof(target));
     int i = 0, slow = 0, spare = 1; int32_t px = 0, py = 0; double t_last = 0, gap = 0, crawl = 0;
     sys.step_control.end_motion = Off;
@@ -282,7 +332,7 @@ static void gcode (const char *name)
         if(!timer_on) { if(!plan_get_current_block() && spare-- == 0) break; st_wake_up(); } else spare = 1;
         double until = now + 0.005;
         while(timer_on && now < until) {
-            now += period; hal.stepper.interrupt_callback();
+            now += period; sample(); hal.stepper.interrupt_callback();
             if(sys.position[0] != px || sys.position[1] != py) {
                 px = sys.position[0]; py = sys.position[1];
                 double g = now - t_last; if(g > gap) gap = g;
@@ -293,6 +343,7 @@ static void gcode (const char *name)
     }
     printf("%s: %d moves, %.1f s; %.1f s of it slower than 0.4 mm/s; longest step %.2f s, %d above 0.05 s; end %s\n", name, n, now, crawl, gap, slow,
            sys.position[0] == lroundf(target.values[0] * spmm) && sys.position[1] == lroundf(target.values[1] * spmm) ? "exact" : "WRONG");
+    smoothness("   path");
 }
 
 int main (int argc, char **argv)
@@ -300,6 +351,7 @@ int main (int argc, char **argv)
     static const struct { const char *name; float spmm, accel, jerk; } axes[] = { { "XY", 640.24f, 700, 14000 }, { "Z", 1614.54f, 500, 10000 } };
     bool scan = argc > 1 && !strcmp(argv[1], "scan");
     t_log = malloc(MAX_LOG * sizeof(double));
+    pos_log = malloc(3000000 * sizeof(*pos_log));
 
     if(argc > 3 && !strcmp(argv[1], "trace")) {
         spmm = 640.24f; accel = 700; jerk = 14000;
@@ -313,6 +365,8 @@ int main (int argc, char **argv)
     }
 
     paths(!scan);
+    rapids(700, !scan);
+    rapids(800, !scan);
 
     for(unsigned a = 0; a < 2; a++) {
         spmm = axes[a].spmm; accel = axes[a].accel; jerk = axes[a].jerk;
@@ -333,7 +387,7 @@ int main (int argc, char **argv)
         }
         printf("%-2s %d moves: %.1f s, ideal %.1f s; %d creep >0.1 s, %d stop in half the time; worst move +%.2f s (%s); worst last 0.1 mm +%.2f s (%s)\n",
                axes[a].name, n, sum, sum_ideal, slow, hard, worst, w1, worst_tail, w2);
-        if(!scan) { strcpy(what, axes[a].name); CHECK(hard < n / 8); CHECK(over < n / 12); }
+        if(!scan) { strcpy(what, axes[a].name); CHECK(hard == 0); CHECK(over == 0); }
         printf("   braking: hardest %.0f, mean of the moves %.0f mm/s^2, %d moves above 1.2 x the limit of %.0f\n", brake, brake_sum / n, over, accel);
     }
     if(!scan) { printf("%d checks, %d failed\n", checks, failed); return failed != 0; }
