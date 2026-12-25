@@ -13,8 +13,10 @@
 
 #include "grbl/hal.h"
 #include "grbl/gcode.h"
+#include "driver.h"
 #include "main.h"
 #include "crash_log.h"
+#include "sd_stats.h"
 
 #if defined(__has_include)
 #if __has_include("flexi_version.h")
@@ -165,6 +167,22 @@ static void report_options (bool newopt)
         hal.stream.write(" ran dry=");
         hal.stream.write(uitoa(st_feed_stats.starved));
         hal.stream.write("]" ASCII_EOL);
+
+#if SDCARD_ENABLE && !SDCARD_SDIO
+        if(sd_stats.prescaler) {
+            hal.stream.write("[SD CARD:");
+            hal.stream.write(uitoa(HAL_RCC_GetPCLK2Freq() / sd_stats.prescaler / 1000));
+            hal.stream.write("kHz checked=");
+            hal.stream.write(sd_stats.crc ? "yes" : "no");
+            hal.stream.write(" errors=");
+            hal.stream.write(uitoa(sd_stats.errors));
+            hal.stream.write(" slowest read=");
+            hal.stream.write(uitoa((sd_stats.read_us + 999) / 1000));
+            hal.stream.write("ms busy=");
+            hal.stream.write(uitoa((sd_stats.busy_us + 999) / 1000));
+            hal.stream.write("ms]" ASCII_EOL);
+        }
+#endif
 
         // Report last reset cause + last crash from backup SRAM
         volatile uint32_t *log = CRASH_LOG_BASE;

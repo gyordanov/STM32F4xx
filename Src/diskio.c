@@ -24,8 +24,8 @@
 #if !SDCARD_SDIO
 
 #include "diskio.h"
+#include "sd_stats.h"
 
-#include "grbl/task.h"
 #include "grbl/state_machine.h"
 
 #ifndef SDCARD_USE_DMA
@@ -48,6 +48,7 @@
 #define CMD41    (0x40+41)    /* SEND_OP_COND (ACMD) */
 #define CMD55    (0x40+55)    /* APP_CMD */
 #define CMD58    (0x40+58)    /* READ_OCR */
+#define CMD59    (0x40+59)    /* CRC_ON_OFF */
 
 #define BOOL bool
 #define TRUE true
@@ -56,6 +57,11 @@
 #ifndef FATFS_SPI_PRESCALER
 #define FATFS_SPI_PRESCALER SPI_BAUDRATEPRESCALER_16
 #endif
+
+/* Used when the card does not check transfers, and the slowest step after errors */
+#define SAFE_SPI_PRESCALER SPI_BAUDRATEPRESCALER_16
+
+#define TRANSFER_ATTEMPTS 4
 
 static spi_slave_t dev = {
     .cs_pin = SD_CS_PIN,
@@ -86,14 +92,78 @@ void DESELECT (void)
 static volatile
 DSTATUS Stat = STA_NOINIT;    /* Disk status */
 
-static volatile
-BYTE Timer1, Timer2;    /* 100Hz decrement timer */
-
 static
 BYTE CardType;            /* b0:MMC, b1:SDC, b2:Block addressing */
 
 static
 BYTE PowerFlag = 0;     /* indicates if "power" is on */
+
+static
+BOOL CrcOn = FALSE;     /* the card checks what it receives, and we check what it sends */
+
+static
+BOOL TimedOut;          /* the last transfer failed because the card did not answer: do not repeat it */
+
+sd_stats_t sd_stats = {0};
+
+/*-----------------------------------------------------------------------*/
+/* Time. The SysTick interrupt is masked while the card is selected (see */
+/* spi_bus_lock()), so the millisecond count stands still: use the cycle */
+/* counter. It wraps after 23 seconds.                                   */
+/*-----------------------------------------------------------------------*/
+
+#define cycles() (DWT->CYCCNT)
+
+static inline
+BOOL expired (uint32_t start, uint32_t ms)
+{
+    return cycles() - start >= ms * (SystemCoreClock / 1000);
+}
+
+static
+void note_wait (uint32_t start, uint32_t *longest_us)
+{
+    uint32_t us = (cycles() - start) / (SystemCoreClock / 1000000);
+
+    if (us > *longest_us) *longest_us = us;
+}
+
+/*-----------------------------------------------------------------------*/
+/* Checksums                                                             */
+/*-----------------------------------------------------------------------*/
+
+static
+BYTE crc7 (const BYTE *data, UINT len)    /* with the end bit */
+{
+    BYTE crc = 0;
+
+    while (len--) {
+        BYTE d = *data++;
+        for (UINT i = 8; i; i--) {
+            crc <<= 1;
+            if ((d ^ crc) & 0x80) crc ^= 0x09;
+            d <<= 1;
+        }
+    }
+
+    return (crc << 1) | 1;
+}
+
+static
+WORD crc16 (const BYTE *data, UINT len)    /* CCITT, start value 0 */
+{
+    WORD crc = 0;
+
+    while (len--) {
+        crc = (WORD)((crc >> 8) | (crc << 8));
+        crc ^= *data++;
+        crc ^= (crc & 0xFF) >> 4;
+        crc ^= (WORD)(crc << 12);
+        crc ^= (WORD)((crc & 0xFF) << 5);
+    }
+
+    return crc;
+}
 
 /*-----------------------------------------------------------------------*/
 /* Transmit a byte to MMC via SPI  (Platform dependent)                  */
@@ -137,14 +207,16 @@ static
 BYTE wait_ready (void)
 {
     BYTE res;
+    uint32_t start = cycles();
 
-
-    Timer2 = 50;    /* Wait for ready in timeout of 500ms */
     rcvr_spi();
     do {
         feed_motion();
         res = rcvr_spi();
-    } while ((res != 0xFF) && Timer2);
+    } while ((res != 0xFF) && !expired(start, 500));
+
+    note_wait(start, &sd_stats.busy_us);
+    if (res != 0xFF) TimedOut = TRUE;
 
     return res;
 }
@@ -171,29 +243,6 @@ void send_initial_clock_train(void)
 }
 
 /*-----------------------------------------------------------------------*/
-/* Device Timer Interrupt Procedure  (Platform dependent)                */
-/*-----------------------------------------------------------------------*/
-/* This function must be called in period of 10ms                        */
-
-static
-void disk_timerproc (void *data)
-{
-    static uint32_t fatfs_ticks = 10;
-
-    if(!(--fatfs_ticks)) {
-
-        BYTE n;
-
-        n = Timer1;                        /* 100Hz decrement timer */
-        if (n) Timer1 = --n;
-        n = Timer2;
-        if (n) Timer2 = --n;
-
-        fatfs_ticks = 10;
-    }
-}
-
-/*-----------------------------------------------------------------------*/
 /* Power Control  (Platform dependent)                                   */
 /*-----------------------------------------------------------------------*/
 /* When the target system does not support socket power control, there   */
@@ -208,26 +257,40 @@ void power_on (void)
      */
 
     spi_start(NULL);
-    if(!PowerFlag) {
-        task_add_systick(disk_timerproc, NULL);
-        PowerFlag = 1;
-    }
+    PowerFlag = 1;
 }
 
 // set the SSI speed to the max setting
 static
 void set_max_speed(void)
 {
-    dev.f_clock = (FATFS_SPI_PRESCALER & SPI_BAUDRATEPRESCALER_256);
+    dev.f_clock = ((CrcOn ? FATFS_SPI_PRESCALER : SAFE_SPI_PRESCALER) & SPI_BAUDRATEPRESCALER_256);
+    sd_stats.prescaler = 2 << (dev.f_clock / SPI_CR1_BR_0);
+}
+
+/*-----------------------------------------------------------------------*/
+/* After a failed transfer: count it, one step slower from here on.      */
+/* The full speed is back when the card is mounted again.                */
+/* Returns TRUE if the transfer is worth repeating.                      */
+/*-----------------------------------------------------------------------*/
+
+static
+BOOL transfer_failed (void)
+{
+    sd_stats.errors++;
+
+    if (dev.f_clock < SAFE_SPI_PRESCALER) {
+        dev.f_clock += SPI_CR1_BR_0;
+        sd_stats.prescaler = 2 << (dev.f_clock / SPI_CR1_BR_0);
+    }
+
+    return !TimedOut;
 }
 
 static
 void power_off (void)
 {
-    if(PowerFlag) {
-        task_delete_systick(disk_timerproc, NULL);
-        PowerFlag = 0;
-    }
+    PowerFlag = 0;
 }
 
 static
@@ -247,12 +310,19 @@ BOOL rcvr_datablock (
 )
 {
     BYTE token;
+    WORD crc;
+    uint32_t start = cycles();
+#if SDCARD_USE_DMA
+    BYTE *data = buff;
+    UINT len = btr;
+#endif
 
-    Timer1 = 100;
-    do {                            /* Wait for data packet in timeout of 100ms */
+    do {                            /* Wait for data packet in timeout of 1000ms */
         feed_motion();
         token = rcvr_spi();
-    } while ((token == 0xFF) && Timer1);
+    } while ((token == 0xFF) && !expired(start, 1000));
+    note_wait(start, &sd_stats.read_us);
+    if(token == 0xFF) TimedOut = TRUE;
     if(token != 0xFE) return FALSE;    /* If not valid data token, retutn with error */
 
 #if SDCARD_USE_DMA
@@ -265,8 +335,12 @@ BOOL rcvr_datablock (
     } while (btr -= 2);
 #endif
 
-    rcvr_spi();                        /* Discard CRC */
-    rcvr_spi();
+    crc = (WORD)rcvr_spi() << 8;
+    crc |= rcvr_spi();
+
+#if SDCARD_USE_DMA
+    if(CrcOn && crc != crc16(data, len)) return FALSE;
+#endif
 
     return TRUE;                    /* Return with success */
 }
@@ -285,7 +359,7 @@ BOOL xmit_datablock (
 )
 {
     BYTE resp;
-
+    WORD crc = token != 0xFD && CrcOn ? crc16(buff, 512) : 0xFFFF;
 
     if (wait_ready() != 0xFF) return FALSE;
 
@@ -300,8 +374,8 @@ BOOL xmit_datablock (
             xmit_spi(*buff++);
         } while (--wc);
 #endif
-        xmit_spi(0xFF);                    /* CRC (Dummy) */
-        xmit_spi(0xFF);
+        xmit_spi((BYTE)(crc >> 8));        /* CRC, ignored by the card if not turned on */
+        xmit_spi((BYTE)crc);
         resp = rcvr_spi();                /* Reveive data response */
         if ((resp & 0x1F) != 0x05)        /* If not accepted, return with error */
             return FALSE;
@@ -324,20 +398,14 @@ BYTE send_cmd (
 )
 {
     BYTE n, res;
+    BYTE packet[5] = { cmd, (BYTE)(arg >> 24), (BYTE)(arg >> 16), (BYTE)(arg >> 8), (BYTE)arg };
 
-
-    if (wait_ready() != 0xFF) return 0xFF;
+    if (TimedOut || wait_ready() != 0xFF) return 0xFF;    /* one timeout is enough for a whole transfer */
 
     /* Send command packet */
-    xmit_spi(cmd);                        /* Command */
-    xmit_spi((BYTE)(arg >> 24));        /* Argument[31..24] */
-    xmit_spi((BYTE)(arg >> 16));        /* Argument[23..16] */
-    xmit_spi((BYTE)(arg >> 8));            /* Argument[15..8] */
-    xmit_spi((BYTE)arg);                /* Argument[7..0] */
-    n = 0xff;
-    if (cmd == CMD0) n = 0x95;            /* CRC for CMD0(0) */
-    if (cmd == CMD8) n = 0x87;            /* CRC for CMD8(0x1AA) */
-    xmit_spi(n);
+    for (n = 0; n < sizeof(packet); n++)
+        xmit_spi(packet[n]);
+    xmit_spi(crc7(packet, sizeof(packet)));
 
     /* Receive command response */
     if (cmd == CMD12) rcvr_spi();        /* Skip a stuff byte when stop reading */
@@ -367,7 +435,7 @@ BYTE send_cmd (
 static
 BYTE send_cmd12 (void)
 {
-    BYTE n, res, val;
+    BYTE n, res = 0xFF, val;
 
     /* For CMD12, we don't wait for the card to be idle before we send
      * the new command.
@@ -379,7 +447,7 @@ BYTE send_cmd12 (void)
     xmit_spi(0);
     xmit_spi(0);
     xmit_spi(0);
-    xmit_spi(0);
+    xmit_spi(0x61);        /* CRC of CMD12, argument 0 */
 
     /* Read up to 10 bytes from the card, remembering the value read if it's
        not 0xFF */
@@ -411,6 +479,7 @@ DSTATUS disk_initialize (
 )
 {
     BYTE n, ty, ocr[4];
+    uint32_t start;
 
 
 //  pinOut(7, 1);
@@ -424,15 +493,16 @@ DSTATUS disk_initialize (
     SELECT();                /* CS = L */
 
     ty = 0;
+    CrcOn = TimedOut = FALSE;
     if (send_cmd(CMD0, 0) == 1) {            /* Enter Idle state */
-        Timer1 = 100;                        /* Initialization timeout of 1000 msec */
+        start = cycles();                    /* Initialization timeout of 1000 msec */
         if (send_cmd(CMD8, 0x1AA) == 1) {    /* SDC Ver2+ */
             for (n = 0; n < 4; n++) ocr[n] = rcvr_spi();
             if (ocr[2] == 0x01 && ocr[3] == 0xAA) {    /* The card can work at vdd range of 2.7-3.6V */
                 do {
                     if (send_cmd(CMD55, 0) <= 1 && send_cmd(CMD41, 1UL << 30) == 0)    break;    /* ACMD41 with HCS bit */
-                } while (Timer1);
-                if (Timer1 && send_cmd(CMD58, 0) == 0) {    /* Check CCS bit */
+                } while (!expired(start, 1000));
+                if (!expired(start, 1000) && send_cmd(CMD58, 0) == 0) {    /* Check CCS bit */
                     for (n = 0; n < 4; n++) ocr[n] = rcvr_spi();
                     ty = (ocr[0] & 0x40) ? 6 : 2;
                 }
@@ -445,11 +515,14 @@ DSTATUS disk_initialize (
                 } else {
                     if (send_cmd(CMD1, 0) == 0) break;                                /* CMD1 */
                 }
-            } while (Timer1);
-            if (!Timer1 || send_cmd(CMD16, 512) != 0)    /* Select R/W block length */
+            } while (!expired(start, 1000));
+            if (expired(start, 1000) || send_cmd(CMD16, 512) != 0)    /* Select R/W block length */
                 ty = 0;
         }
     }
+
+    if (ty)
+        CrcOn = SDCARD_USE_DMA && send_cmd(CMD59, 1) == 0;    /* CRC_ON: errors are noticed in both directions */
 
     CardType = ty;
     DESELECT();            /* CS = H */
@@ -457,6 +530,8 @@ DSTATUS disk_initialize (
 
     if (ty) {            /* Initialization succeded */
         Stat &= ~STA_NOINIT;        /* Clear STA_NOINIT */
+        memset(&sd_stats, 0, sizeof(sd_stats));
+        sd_stats.crc = CrcOn;
         set_max_speed();
     } else {            /* Initialization failed */
         power_off();
@@ -485,17 +560,10 @@ DSTATUS disk_status (
 /* Read Sector(s)                                                        */
 /*-----------------------------------------------------------------------*/
 
-DRESULT disk_read (
-    BYTE drv,            /* Physical drive nmuber (0) */
-    BYTE *buff,            /* Pointer to the data buffer to store read data */
-    DWORD sector,        /* Start sector number (LBA) */
-    UINT count            /* Sector count (1..255) */
-)
+static
+BOOL read_sectors (BYTE *buff, DWORD sector, UINT count)
 {
-    if (drv || !count) return RES_PARERR;
-    if (Stat & STA_NOINIT) return RES_NOTRDY;
-
-    if (!(CardType & 4)) sector *= 512;    /* Convert to byte address if needed */
+    TimedOut = FALSE;
 
     SELECT();            /* CS = L */
 //  __HAL_SPI_ENABLE(&hspi1);
@@ -518,7 +586,28 @@ DRESULT disk_read (
     DESELECT();            /* CS = H */
     rcvr_spi();            /* Idle (Release DO) */
 
-    return count ? RES_ERROR : RES_OK;
+    return count == 0;
+}
+
+DRESULT disk_read (
+    BYTE drv,            /* Physical drive nmuber (0) */
+    BYTE *buff,            /* Pointer to the data buffer to store read data */
+    DWORD sector,        /* Start sector number (LBA) */
+    UINT count            /* Sector count (1..255) */
+)
+{
+    UINT attempts = TRANSFER_ATTEMPTS;
+
+    if (drv || !count) return RES_PARERR;
+    if (Stat & STA_NOINIT) return RES_NOTRDY;
+
+    if (!(CardType & 4)) sector *= 512;    /* Convert to byte address if needed */
+
+    do {
+        if (read_sectors(buff, sector, count)) return RES_OK;
+    } while (transfer_failed() && --attempts);
+
+    return RES_ERROR;
 }
 
 
@@ -528,18 +617,10 @@ DRESULT disk_read (
 /*-----------------------------------------------------------------------*/
 
 #if FF_FS_READONLY == 0
-DRESULT disk_write (
-    BYTE drv,            /* Physical drive nmuber (0) */
-    const BYTE *buff,    /* Pointer to the data to be written */
-    DWORD sector,        /* Start sector number (LBA) */
-    UINT count            /* Sector count (1..255) */
-)
+static
+BOOL write_sectors (const BYTE *buff, DWORD sector, UINT count)
 {
-    if (drv || !count) return RES_PARERR;
-    if (Stat & STA_NOINIT) return RES_NOTRDY;
-    if (Stat & STA_PROTECT) return RES_WRPRT;
-
-    if (!(CardType & 4)) sector *= 512;    /* Convert to byte address if needed */
+    TimedOut = FALSE;
 
     SELECT();            /* CS = L */
 //  __HAL_SPI_ENABLE(&hspi1);
@@ -566,7 +647,29 @@ DRESULT disk_write (
     DESELECT();            /* CS = H */
     rcvr_spi();            /* Idle (Release DO) */
 
-    return count ? RES_ERROR : RES_OK;
+    return count == 0;
+}
+
+DRESULT disk_write (
+    BYTE drv,            /* Physical drive nmuber (0) */
+    const BYTE *buff,    /* Pointer to the data to be written */
+    DWORD sector,        /* Start sector number (LBA) */
+    UINT count            /* Sector count (1..255) */
+)
+{
+    UINT attempts = TRANSFER_ATTEMPTS;
+
+    if (drv || !count) return RES_PARERR;
+    if (Stat & STA_NOINIT) return RES_NOTRDY;
+    if (Stat & STA_PROTECT) return RES_WRPRT;
+
+    if (!(CardType & 4)) sector *= 512;    /* Convert to byte address if needed */
+
+    do {
+        if (write_sectors(buff, sector, count)) return RES_OK;
+    } while (transfer_failed() && --attempts);
+
+    return RES_ERROR;
 }
 #endif /* _READONLY */
 
@@ -610,6 +713,8 @@ DRESULT disk_ioctl (
     }
     else {
         if (Stat & STA_NOINIT) return RES_NOTRDY;
+
+        TimedOut = FALSE;
 
         SELECT();        /* CS = L */
 //      __HAL_SPI_ENABLE(&hspi1);
