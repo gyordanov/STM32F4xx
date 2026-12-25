@@ -151,6 +151,8 @@ Motion kept fed while the SD card is waited for, on top of the above (the root p
 ```bash
 git -C grbl apply --check ../motion_feed_grbl.patch
 git -C grbl apply ../motion_feed_grbl.patch
+git -C grbl apply --check ../aux_ctrl_bound_grbl.patch
+git -C grbl apply ../aux_ctrl_bound_grbl.patch
 git -C networking apply --check ../http_404_without_search_networking.patch
 git -C networking apply ../http_404_without_search_networking.patch
 ```
@@ -179,6 +181,8 @@ git -C networking apply ../http_404_without_search_networking.patch
 | Library copies | `flexi_libdeps_sync.py` (not a patch file): PlatformIO compiles copies of the `lib_deps` path entries from `.pio/libdeps` and never refreshes them; this does, before every build. |
 | Hardware FPU | `flexi_hardfloat.py` in `[env:flexi]` `extra_scripts` (not a patch file): `-mfpu=fpv4-sp-d16 -mfloat-abi=hard` for compiler and linker. PlatformIO passes neither, so all float maths was software before. |
 | Start-up crash | `-fno-aggressive-loop-optimizations` in `[env:flexi]` `build_flags` (not a patch file): gcc 7.2.1 dropped the `idx < N` test in `aux_ctrl_remap_explicit()`, so `driver_init()` scanned past `aux_ctrl[]` until some later byte happened to be 0xFF. A build without one HardFaulted in a reboot loop. Recovery: hold cycle start and feed hold, tap RST, until the `FLEXI446` drive appears. |
+| Aux input table | `aux_ctrl_bound_grbl`: `aux_ctrl_get_fn()` read `aux_ctrl[idx]` before testing `idx`, the kind of loop gcc 7.2.1 drops the bound from (see Start-up crash; the compiler flag stays). Found by bisonactual/flexihal-motion (`87ae895`), still in upstream core `bf39ad2`. |
+| USB output | `Src/usb_serial.c` (not a patch file, changes the code from `usb_serial_txstate_deadlock`): lines written by the realtime hooks while another line waits for the port are held (512 bytes) and sent after it, instead of overwriting it. Idea from bisonactual/flexihal-motion (`9fdcceb`). Test: `sh test/usb_serial/run.sh [seeds]`. |
 | W5500 SPI DMA | `Src/w5x00_ll_driver.c` (not a patch file): transfers of `WIZCHIP_DMA_MIN_LEN` (32) bytes and up use DMA; shorter ones stay byte by byte. |
 | W5500 frame buffers | `w5500_direct_pbuf_networking`: frames move directly between lwIP pbufs and the chip, no staging buffers (3.1K RAM), and the chip's receive buffer is 16K instead of 8K. |
 | Websocket freeze | `websocket_freeze_and_overflow`: commands from a closing websocket no longer hang the controller, a full receive buffer no longer loses its content, and split control frames no longer overrun the heap. |

@@ -74,38 +74,164 @@ static void usbRxCancel (void)
     rxbuf.head = BUFNEXT(rxbuf.head, rxbuf);
 }
 
+// While a write waits for the port it runs the realtime hooks, and those may write too (a message, a status
+// report). Such output is held here and sent when the line in progress is complete, instead of being copied
+// over it. Approach from bisonactual/flexihal-motion (9fdcceb).
+#ifndef USB_TX_HOLD_SIZE
+#define USB_TX_HOLD_SIZE 512
+#endif
+
+static struct {
+    bool busy;                      // a write is in progress, any other comes from inside its wait
+    bool skip;                      // the line being held did not fit, the rest of it is dropped too
+    uint16_t length;                // bytes held
+    uint16_t line;                  // bytes up to the end of the last complete line
+    uint8_t data[USB_TX_HOLD_SIZE];
+} held = {0};
+
+static void tx_clear (void)
+{
+    txbuf.s = txbuf.use_tx2data ? txbuf.data2 : txbuf.data;
+    txbuf.length = 0;
+}
+
+static void held_clear (void)
+{
+    held.length = held.line = 0;
+    held.skip = false;
+}
+
+static void usb_hold (const uint8_t *s, size_t length, bool end)
+{
+    if(!held.skip) {
+        if(held.length + length <= sizeof(held.data)) {
+            memcpy(&held.data[held.length], s, length);
+            held.length += length;
+        } else {
+            held.length = held.line; // whole lines only
+            held.skip = true;
+        }
+    }
+
+    if(end) {
+        held.line = held.length;
+        held.skip = false;
+    }
+}
+
 //
-// Writes current buffer to the USB output stream, swaps buffers
+// Writes current buffer to the USB output stream, swaps buffers.
+// The buffer is empty on return, also when it could not be sent.
 //
-static inline bool usb_write (void)
+static bool usb_write (void)
 {
     static uint8_t dummy = 0;
 
     if(!is_connected()) {
-        txbuf.length = 0;
-        txbuf.s = txbuf.use_tx2data ? txbuf.data2 : txbuf.data;
+        tx_clear();
         return true;
     }
 
     txbuf.s = txbuf.use_tx2data ? txbuf.data2 : txbuf.data;
 
     while(CDC_Transmit_FS(txbuf.s, txbuf.length) == USBD_BUSY) {
-        if(!hal.stream_blocking_callback() || !is_connected())
+        if(!hal.stream_blocking_callback() || !is_connected()) {
+            tx_clear();
             return false;
+        }
     }
 
-    if(txbuf.length % 64 == 0) {
+    // The port reads from this buffer from now on: swap before waiting to send the empty packet.
+    bool whole = txbuf.length % 64 == 0;
+
+    txbuf.use_tx2data = !txbuf.use_tx2data;
+    tx_clear();
+
+    if(whole) {
         while(CDC_Transmit_FS(&dummy, 0) == USBD_BUSY) {
             if(!hal.stream_blocking_callback() || !is_connected())
                 return false;
         }
     }
 
-    txbuf.use_tx2data = !txbuf.use_tx2data;
-    txbuf.s = txbuf.use_tx2data ? txbuf.data2 : txbuf.data;
-    txbuf.length = 0;
-
     return true; // usb_linestate.pin.dtr
+}
+
+static bool usb_put (const uint8_t *s, size_t length, bool end)
+{
+    if(txbuf.length && (txbuf.length + length) > txbuf.max_length) {
+        if(!usb_write())
+            return false;
+    }
+
+    while(length > txbuf.max_length) {
+        txbuf.length = txbuf.max_length;
+        memcpy(txbuf.s, s, txbuf.length);
+        if(!usb_write())
+            return false;
+        length -= txbuf.max_length;
+        s += txbuf.max_length;
+    }
+
+    memcpy(txbuf.s, s, length);
+    txbuf.length += length;
+    txbuf.s += length;
+
+    return !end || usb_write();
+}
+
+//
+// Sends what was held. More may be added while this waits, it is limited to a few rounds
+// so that a hook that writes on every pass cannot keep the caller here.
+//
+static void usb_send_held (void)
+{
+    uint_fast8_t rounds = 4;
+
+    while(held.length && rounds--) {
+
+        uint16_t left = held.length;
+
+        while(left) {
+
+            uint16_t n = left > txbuf.max_length ? txbuf.max_length : left;
+
+            memcpy(txbuf.s, held.data, n);
+            txbuf.length = n;
+            if(!usb_write()) {
+                held_clear();
+                return;
+            }
+
+            left -= n;
+            held.length -= n;
+            held.line = held.line > n ? held.line - n : 0;
+            memmove(held.data, &held.data[n], held.length);
+        }
+    }
+}
+
+// end: the line (or block) is complete with this
+static void usb_send (const uint8_t *s, size_t length, bool end)
+{
+    if(length == 0)
+        return;
+
+    if(held.busy) {
+        usb_hold(s, length, end);
+        return;
+    }
+
+    if(!is_connected()) {
+        tx_clear();
+        held_clear();
+        return;
+    }
+
+    held.busy = true;
+    if(usb_put(s, length, end) && end)
+        usb_send_held();
+    held.busy = false;
 }
 
 //
@@ -116,30 +242,7 @@ static void usbWriteS (const char *s)
 {
     size_t length = strlen(s);
 
-    if(length == 0 || !is_connected())
-        return;
-
-    if(txbuf.length && (txbuf.length + length) > txbuf.max_length) {
-        if(!usb_write())
-            return;
-    }
-
-    while(length > txbuf.max_length) {
-        txbuf.length = txbuf.max_length;
-        memcpy(txbuf.s, s, txbuf.length);
-        if(!usb_write())
-            return;
-        length -= txbuf.max_length;
-        s += txbuf.max_length;
-    }
-
-    if(length) {
-        memcpy(txbuf.s, s, length);
-        txbuf.length += length;
-        txbuf.s += length;
-        if(s[length - 1] == ASCII_LF)
-            usb_write();
-    }
+    usb_send((const uint8_t *)s, length, length && s[length - 1] == ASCII_LF);
 }
 
 //
@@ -147,21 +250,29 @@ static void usbWriteS (const char *s)
 //
 static bool usbPutC (const uint8_t c)
 {
-    static uint8_t s[2] = "";
+    static uint8_t buf[2], idx = 0;
 
-    if(!is_connected())
+    if(held.busy || txbuf.length || !is_connected()) {
+        usb_send(&c, 1, c == ASCII_LF);
         return true;
-
-    *s = c;
-
-    if(txbuf.length)
-        usbWriteS((char *)s);
-    else while(CDC_Transmit_FS(s, 1) == USBD_BUSY) {
-        if(!hal.stream_blocking_callback() || !is_connected())
-            return false;
     }
 
-    return true;
+    bool ok = true;
+
+    held.busy = true;
+
+    idx ^= 1; // the port may still be reading the previous character
+    buf[idx] = c;
+
+    while(ok && CDC_Transmit_FS(&buf[idx], 1) == USBD_BUSY)
+        ok = hal.stream_blocking_callback() && is_connected();
+
+    if(ok)
+        usb_send_held();
+
+    held.busy = false;
+
+    return ok;
 }
 
 //
@@ -169,29 +280,7 @@ static bool usbPutC (const uint8_t c)
 //
 static void usbWrite (const uint8_t *s, uint16_t length)
 {
-    if(length == 0 || !is_connected())
-        return;
-
-    if(txbuf.length && (txbuf.length + length) > txbuf.max_length) {
-        if(!usb_write())
-            return;
-    }
-
-    while(length > txbuf.max_length) {
-        txbuf.length = txbuf.max_length;
-        memcpy(txbuf.s, s, txbuf.length);
-        if(!usb_write())
-            return;
-        length -= txbuf.max_length;
-        s += txbuf.max_length;
-    }
-
-    if(length) {
-        memcpy(txbuf.s, s, length);
-        txbuf.length += length;
-        txbuf.s += length;
-        usb_write();
-    }
+    usb_send(s, length, true);
 }
 
 //
