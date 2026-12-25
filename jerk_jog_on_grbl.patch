@@ -1,0 +1,12 @@
+diff --git a/planner.c b/planner.c
+--- a/planner.c
++++ b/planner.c
+@@ -540,7 +540,7 @@
+   #else
+     const bool jerk_off = false;
+   #endif
+-    if((block->condition.jerk = !(jerk_off || block->condition.jog_motion || block->condition.system_motion || block->spindle.state.synchronized))) {
++    if((block->condition.jerk = !(jerk_off || block->condition.system_motion || block->spindle.state.synchronized))) {
+         block->max_acceleration = limit_acceleration_by_axis_maximum(unit_vec);
+         block->jerk = limit_jerk_by_axis_maximum(unit_vec);
+   #if ENABLE_ACCELERATION_PROFILES

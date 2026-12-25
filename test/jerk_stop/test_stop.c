@@ -91,7 +91,7 @@ static void setup (void)
 
 static coord_data_t target;
 
-static bool rapid;
+static bool rapid, jog;
 
 static void line (float x, float y, float feed)
 {
@@ -99,6 +99,7 @@ static void line (float x, float y, float feed)
     plan_data_init(&pl);
     pl.feed_rate = feed;
     pl.condition.rapid_motion = rapid;
+    pl.condition.jog_motion = jog;
     pl.spindle.hal = &spindle;
     target.values[0] += x; target.values[1] += y;
     plan_buffer_line(target.values, &pl);
@@ -230,6 +231,45 @@ static void rapids (float a, bool check)
     printf("rapids at %.0f mm/s^2: %.1f s, ideal with jerk %.1f s, worst +%.2f s, braking hardest %.0f mean %.0f; 5/20/100/250 mm: %.3f %.3f %.3f %.3f s\n",
            a, sum, sum_ideal, worst, brake, brake_sum / n, t[0], t[1], t[2], t[3]);
     rapid = false;
+}
+
+// Jogs cancelled at any moment, while still speeding up too: distance and hardest braking after the button is let go.
+static void jogs (float feed, bool check)
+{
+    double far = 0, brake = 0, brake_sum = 0, change = 0, slow = 0; int n = 0;
+
+    spmm = 640.24f; accel = 700; jerk = 14000; jog = true;
+    for(int k = 1; k <= 400; k++) {
+        double cancel = k * 0.0025, prev = 0, v1 = 0, a1 = 0, next = 0.01, t_end; int32_t at = 0; bool cancelled = false; double worst = 0;
+        setup(); memset(&target, 0, sizeof(target));
+        snprintf(what, sizeof(what), "jog F%.0f cancelled at %.4f s", feed, cancel);
+        line(300, 0, feed);
+        sys.step_control.end_motion = Off;
+        st_prep_buffer(); st_wake_up();
+        while(timer_on && now < 20) {
+            now += period;
+            hal.stepper.interrupt_callback();
+            if(!cancelled && now >= cancel) {
+                cancelled = true; at = sys.position[0];
+                st_update_plan_block_parameters(false);
+                sys.step_control.execute_hold = On;
+            }
+            st_prep_buffer();
+            while(now >= next) {
+                double x = sys.position[0] / spmm, v = (x - prev) / 0.01, a = (v - v1) / 0.01;
+                if(cancelled && -a > worst) worst = -a;
+                if(cancelled && fabs(a - a1) / 0.01 > change) change = fabs(a - a1) / 0.01;
+                prev = x; v1 = v; a1 = a; next += 0.01;
+            }
+        }
+        t_end = now;
+        if(v1 / 0.01 > worst) worst = v1 / 0.01;
+        double d = (sys.position[0] - at) / spmm;
+        n++; brake_sum += worst; if(worst > brake) brake = worst; if(d > far) far = d; if(t_end - cancel > slow) slow = t_end - cancel;
+        if(check) { CHECK(!timer_on && cancelled); CHECK(worst < 1.25 * accel); CHECK(t_end - cancel < 0.6); }
+    }
+    printf("jogs F%.0f cancelled: goes on for up to %.1f mm, %.2f s; braking hardest %.0f mean %.0f mm/s^2, hardest change %.0f mm/s^3\n", feed, far, slow, brake, brake_sum / n, change);
+    jog = false;
 }
 
 // Paths of many moves, some with a feed hold and a resume or feed overrides on the way. Prints the total time.
@@ -367,6 +407,7 @@ int main (int argc, char **argv)
     paths(!scan);
     rapids(700, !scan);
     rapids(800, !scan);
+    jogs(600, !scan); jogs(3000, !scan); jogs(6000, !scan);
 
     for(unsigned a = 0; a < 2; a++) {
         spmm = axes[a].spmm; accel = axes[a].accel; jerk = axes[a].jerk;
